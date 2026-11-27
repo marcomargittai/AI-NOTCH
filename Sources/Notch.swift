@@ -629,14 +629,18 @@ final class NotchController {
     private func go(_ mode: NotchMode, to target: NSRect, finalCanvas: NSRect?, bottom: CGFloat, ear: CGFloat,
                     earY: CGFloat = 0, completion: (() -> Void)? = nil) {
         if mode == state && mode == model.mode {
+            modeGeneration += 1          // cancels a half-finished close that would hide the content
             morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
                   animation: Motion.resize, completion: completion)
+            if !model.contentShown { withAnimation(Motion.contentIn) { model.contentShown = true } }
+            ensureContentVisible()
             return
         }
         state = mode
         modeGeneration += 1
         if mode != .hidden && mode != .compact { dropActive = false; model.dropDepth = 0 }
         let gen = modeGeneration
+        defer { ensureContentVisible() }
         let from = shapeGlobal
         let growing = from == .zero || target.width * target.height > from.width * from.height + 1
 
@@ -662,6 +666,20 @@ final class NotchController {
                     withAnimation(Motion.contentIn) { self.model.contentShown = true }
                 }
             }
+        }
+    }
+
+    /// Safety net: once the dust settles, the content of the current mode is always visible
+    /// and in sync with where we're heading. A blank black notch must never stay on screen.
+    private func ensureContentVisible() {
+        let gen = modeGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.modeGeneration == gen else { return }
+            if self.model.mode != self.state {
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { self.model.mode = self.state }
+            }
+            if !self.model.contentShown { withAnimation(Motion.contentIn) { self.model.contentShown = true } }
         }
     }
 
@@ -756,12 +774,6 @@ struct NotchRootView: View {
                     .onTapGesture { NotchController.shared.expand() }
                     .notchDrag()
                     .offset(x: model.hotZone.minX, y: model.hotZone.minY)
-            }
-            if model.mode == .expanded {
-                // empty area around the open panel: a click here closes it
-                Color.black.opacity(0.02)
-                    .contentShape(Rectangle())
-                    .onTapGesture { NotchController.shared.collapse() }
             }
 
             shape
