@@ -29,6 +29,11 @@ struct Run: Identifiable, Equatable {
     var transcriptPath = ""
     var pid: Int32 = 0
     var seen = true
+    var waitingSince: Date?           // when it started asking for your OK
+    var waitSeen = false              // you've looked at it since: no more amber
+
+    /// Asking for your OK and you haven't looked yet.
+    var needsYou: Bool { state == .waiting && !waitSeen }
 
     var isQuickChat: Bool { bundle == ownBundleID }
 
@@ -215,7 +220,7 @@ final class RunStore: ObservableObject {
             .sorted { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) }
     }
     var unseenCount: Int { finished.count }
-    var isWaiting: Bool { running.contains { $0.state == .waiting } }
+    var isWaiting: Bool { running.contains { $0.needsYou } }
 
     /// Recently used project folders, newest first (for the quick-chat folder picker).
     /// The chat you most recently sent a message to (outside the quick chat).
@@ -372,7 +377,8 @@ final class RunStore: ObservableObject {
 
     /// A finished run counts as seen once you open it after it finished.
     private func autoMarkSeen() -> Bool {
-        let unseen = runs.values.filter { $0.state == .finished && !$0.seen }
+        // finished and not opened yet, or asking for your OK and not looked at yet
+        let unseen = runs.values.filter { ($0.state == .finished && !$0.seen) || $0.needsYou }
         guard !unseen.isEmpty else { return false }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         var focusedNow: String?
@@ -382,7 +388,7 @@ final class RunStore: ObservableObject {
         }
         var changed = false
         for r in unseen {
-            let done = r.finishedAt ?? r.lastEventAt
+            let done = r.needsYou ? (r.waitingSince ?? r.lastEventAt) : (r.finishedAt ?? r.lastEventAt)
             var seen = false
             if r.isQuickChat {
                 seen = isPanelOpen()
@@ -395,7 +401,10 @@ final class RunStore: ObservableObject {
             } else if !r.bundle.isEmpty, front == r.bundle, Date().timeIntervalSince(done) > 1 {
                 seen = true
             }
-            if seen { runs[r.id]?.seen = true; changed = true }
+            if seen {
+                if r.needsYou { runs[r.id]?.waitSeen = true } else { runs[r.id]?.seen = true }
+                changed = true
+            }
         }
         return changed
     }
@@ -453,6 +462,7 @@ final class RunStore: ObservableObject {
             let isPermission = type.contains("permission") ||
                 (type.isEmpty && (msg.contains("permission") || msg.contains("approval")))
             if isPermission, r.turnOpen || r.state == .running {
+                if r.state != .waiting { r.waitingSince = ts; r.waitSeen = isLookingAt(r) }
                 r.state = .waiting
                 if primed && !isLookingAt(r) { onAlert?(r, .waiting) }
             }
@@ -550,6 +560,7 @@ final class RunStore: ObservableObject {
     }
 
     func markSeen(_ r: Run) {
+        if runs[r.id]?.needsYou == true { runs[r.id]?.waitSeen = true }
         guard runs[r.id]?.seen == false else { return }
         runs[r.id]?.seen = true
     }

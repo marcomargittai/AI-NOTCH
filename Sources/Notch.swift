@@ -1468,6 +1468,7 @@ struct RunRow: View {
         HStack(spacing: 6) {
             Button {
                 NotchController.shared.collapse()
+                RunStore.shared.markSeen(run)
                 RunStore.shared.open(run)
             } label: {
                 HStack(spacing: 11) {
@@ -1516,7 +1517,7 @@ struct RunRow: View {
     private var trailing: String {
         switch run.state {
         case .finished: return run.finishedAt.map(formatAgo) ?? ""
-        case .waiting: return "needs you"
+        case .waiting: return run.needsYou ? "needs you" : formatDuration(run.duration)
         default: return formatDuration(run.duration)
         }
     }
@@ -1524,7 +1525,8 @@ struct RunRow: View {
     @ViewBuilder private var indicator: some View {
         switch run.state {
         case .running: SpinnerRing(size: 13)
-        case .waiting: Image(systemName: "ellipsis.bubble.fill").font(.system(size: 12)).foregroundStyle(Color.needsYou)
+        case .waiting where run.needsYou: Image(systemName: "ellipsis.bubble.fill").font(.system(size: 12)).foregroundStyle(Color.needsYou)
+        case .waiting: SpinnerRing(size: 13)
         default:
             if run.failed {
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: 14)).foregroundStyle(.red)
