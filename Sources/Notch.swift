@@ -621,12 +621,15 @@ final class NotchController {
             expand(); return
         }
         store.markSeen(r)
+        if store.isLookingAt(r) { expand(); return }     // already in front of you: show the notch instead
         store.open(r)
     }
 
     /// Click on the red dot: go straight to the oldest finished chat you haven't seen.
     func jumpToNextFinished() {
         guard let next = store.finished.last else { return }   // `finished` is newest first
+        // clicking for a chat that's already on screen would look like nothing happened
+        if store.isLookingAt(next) { store.markSeen(next); expand(); return }
         store.open(next)
     }
 
@@ -1060,7 +1063,9 @@ struct DragSurface: View {
     }
 }
 
-/// The finished dot grows a touch under the cursor, so it feels pressable.
+/// A badge in the wing: one fixed box (22 × 24) is both the hover and the click area, and
+/// only the glyph inside it grows. (Before, the hover area grew with the glyph, so its edge
+/// flickered in and out, and it didn't match the click area.)
 private struct HoverGrow: ViewModifier {
     var scale: CGFloat
     @State private var hover = false
@@ -1068,7 +1073,9 @@ private struct HoverGrow: ViewModifier {
         content
             .scaleEffect(hover ? scale : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: hover)
-            .background(Color.black.opacity(0.001).frame(width: 22, height: 24).onHover { hover = $0 })
+            .frame(width: 22, height: 24)
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
     }
 }
 
@@ -1096,14 +1103,12 @@ struct CompactView: View {
         let running = store.running.count + (chat.isRunning && !store.running.contains { $0.isQuickChat } ? 1 : 0)
         HStack(spacing: 0) {
             if geo.hasNotch { Color.clear.frame(width: earInset + geo.notch.width) }
-            HStack(spacing: 8) {
+            HStack(spacing: 2) {
                 // the spinning ring while chats run; when the last one finishes it contracts
                 // into a small white dot (click it to go to that chat)
                 if running > 0 || store.unseenCount > 0 {
                     RingDot(count: running, waiting: store.isWaiting, dot: running == 0, pulse: store.pulseWhileRunning)
                         .hoverGrow(scale: running == 0 ? 1.35 : 1.12)
-                        .frame(width: 22, height: 24)
-                        .contentShape(Rectangle())
                         .onTapGesture {
                             if running == 0 { NotchController.shared.jumpToNextFinished() } else { NotchController.shared.openRunning() }
                         }
@@ -1114,8 +1119,6 @@ struct CompactView: View {
                     Circle().fill(Color.finishedDot)
                         .frame(width: 6, height: 6)
                         .hoverGrow()
-                        .frame(width: 22, height: 24)
-                        .contentShape(Rectangle())
                         .onTapGesture { NotchController.shared.jumpToNextFinished() }
                         .help(store.unseenCount == 1 ? "Open the finished chat" : "Open the next finished chat")
                         .transition(.scale(scale: 0.2).combined(with: .opacity))

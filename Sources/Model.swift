@@ -506,7 +506,7 @@ final class RunStore: ObservableObject {
     }
 
     /// You're already looking at this chat: no alert, no sound.
-    private func isLookingAt(_ r: Run) -> Bool {
+    func isLookingAt(_ r: Run) -> Bool {
         if r.isQuickChat { return isPanelOpen() }
         if !r.hostSession.isEmpty { return ClaudeAppSessions.isOnScreen(r.hostSession) }
         return !r.bundle.isEmpty && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == r.bundle
