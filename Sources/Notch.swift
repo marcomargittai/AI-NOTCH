@@ -484,11 +484,15 @@ final class NotchController {
     }
 
     private func clickNearNotch() {
-        guard state == .hidden || state == .compact, let g = NotchGeometry.current() else { return }
+        guard let g = NotchGeometry.current() else { return }
         let m = NSEvent.mouseLocation
-        let zone = (g.hasNotch ? g.notch : idleCanvas(g)).union(shapeGlobal)
-        if m.y >= g.screen.maxY - 1.5, m.x >= zone.minX, m.x <= zone.maxX { expand() }
+        let zone = (g.hasNotch ? g.notch : idleCanvas(g)).union(isExpanded ? .zero : shapeGlobal)
+        guard m.y >= g.screen.maxY - 1.5, m.x >= zone.minX, m.x <= zone.maxX else { return }
+        // the same click may already have closed it (the "click outside" monitor): it's a toggle, not a reopen
+        if CACurrentMediaTime() - lastCollapse < 0.3 { return }
+        if isExpanded { collapse() } else if state == .hidden || state == .compact { expand() }
     }
+    private var lastCollapse: CFTimeInterval = 0
 
     /// The bottom edge of the notch reaches toward a nearby cursor like a drop of water:
     /// the closer you get, the deeper it hangs; it follows you sideways with a liquid lag.
@@ -555,6 +559,7 @@ final class NotchController {
         SnapController.shared.deactivate()
         setSeeThrough(forSelection: nil)
         guard isExpanded, let g = NotchGeometry.current() else { return }
+        lastCollapse = CACurrentMediaTime()
         removeDismissMonitors()
         panel?.resignKey()
         if wantsCompact { goCompact(g) } else { goHidden(g) }
@@ -1055,11 +1060,11 @@ struct CompactView: View {
         HStack(spacing: 0) {
             if geo.hasNotch { Color.clear.frame(width: earInset + geo.notch.width) }
             HStack(spacing: 8) {
-                // one badge: the spinning ring while chats run; when the last one finishes the
-                // arc closes into a full white circle with the number of finished chats inside
+                // the spinning ring while chats run; when the last one finishes it contracts
+                // into a small white dot (click it to go to that chat)
                 if running > 0 || store.unseenCount > 0 {
-                    RingBadge(count: running > 0 ? running : store.unseenCount, waiting: store.isWaiting, done: running == 0)
-                        .frame(width: 20, height: 22)
+                    RingDot(count: running, waiting: store.isWaiting, dot: running == 0)
+                        .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                         .onTapGesture {
                             if running == 0 { NotchController.shared.jumpToNextFinished() } else { NotchController.shared.expand() }
@@ -1068,12 +1073,13 @@ struct CompactView: View {
                                            : "Show your chats")
                 }
                 if running > 0 && store.unseenCount > 0 {
-                    RingBadge(count: store.unseenCount, done: true)
-                        .frame(width: 20, height: 22)
+                    Circle().fill(Color.white)
+                        .frame(width: 6, height: 6)
+                        .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                         .onTapGesture { NotchController.shared.jumpToNextFinished() }
                         .help(store.unseenCount == 1 ? "Open the finished chat" : "Open the next finished chat")
-                        .transition(.scale(scale: 0.3).combined(with: .opacity))
+                        .transition(.scale(scale: 0.2).combined(with: .opacity))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1089,51 +1095,51 @@ struct CompactView: View {
     }
 }
 
-/// The ring badge. Running: a faint track with a spinning arc and the running count.
-/// Done: the arc sweeps closed into a full white circle around the number of finished chats.
-struct RingBadge: View {
+/// The running ring, which contracts into a small white dot when the last chat finishes:
+/// the ring shrinks while its stroke thickens inward until it's a solid dot.
+struct RingDot: View {
     let count: Int
     var waiting = false
-    var done: Bool
+    var dot: Bool
     @State private var shown = 1
-    @State private var blink = false      // the moment it finishes: a solid white flash
 
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.18), lineWidth: 1.6)
+            Annulus(t: dot ? 1 : 0)
+                .fill(Color.white.opacity(dot ? 1 : 0.18), style: FillStyle(eoFill: true))
             ArcSpinner(color: waiting ? .systemPink : .white, lineWidth: 1.6, period: 1.1)
-                .opacity(done ? 0 : 1)
-            Circle()
-                .trim(from: 0, to: done ? 1 : 0.001)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .opacity(done ? 1 : 0)
-            Circle()
-                .fill(Color.white)
-                .scaleEffect(blink ? 1 : 0.4)
-                .opacity(blink ? 1 : 0)
+                .frame(width: 18, height: 18)
+                .opacity(dot ? 0 : 1)
+                .scaleEffect(dot ? 0.3 : 1)
             Text("\(shown)")
                 .font(.system(size: shown > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(waiting && !done ? Color.pink : Color.white)
+                .foregroundStyle(waiting ? Color.pink : Color.white)
                 .contentTransition(.numericText())
-                .opacity(blink ? 0 : 1)
-                .scaleEffect(blink ? 0.5 : 1)
+                .opacity(dot ? 0 : 1)
+                .scaleEffect(dot ? 0.3 : 1)
         }
         .frame(width: 18, height: 18)
-        .scaleEffect(blink ? 1.12 : (done ? 1 : 0.94))
-        .animation(.spring(response: 0.6, dampingFraction: 0.62), value: done)
-        .onChange(of: done) { _, d in
-            guard d else { blink = false; return }
-            // the arc closes, fills solid white for a beat, then opens back up around the number
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.7)) { blink = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) { blink = false }
-                }
-            }
+        .animation(.spring(response: 0.5, dampingFraction: 0.72), value: dot)
+        .onAppear { if count > 0 { shown = count } }
+        .onChange(of: count) { _, c in if c > 0 { withAnimation(.spring(duration: 0.3)) { shown = c } } }
+    }
+}
+
+/// A ring (t = 0, 18 pt) that becomes a small filled dot (t = 1, 6 pt).
+struct Annulus: Shape {
+    var t: CGFloat
+    var animatableData: CGFloat { get { t } set { t = newValue } }
+
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let outer = max(0.5, 9 + (3 - 9) * t)
+        let inner = max(0, 7.4 * (1 - t * 1.3))
+        var p = Path()
+        p.addEllipse(in: CGRect(x: c.x - outer, y: c.y - outer, width: outer * 2, height: outer * 2))
+        if inner > 0.05 {
+            p.addEllipse(in: CGRect(x: c.x - inner, y: c.y - inner, width: inner * 2, height: inner * 2))
         }
-        .onAppear { shown = max(1, count) }
-        .onChange(of: count) { _, c in withAnimation(.spring(duration: 0.3)) { shown = max(1, c) } }
+        return p
     }
 }
 
@@ -1388,7 +1394,7 @@ struct SettingsMenu: View {
         Menu {
             Picker("When a Chat Finishes", selection: $store.subtleFinish) {
                 Text("Show a Banner").tag(false)
-                Text("Just the Badge").tag(true)
+                Text("Just a Dot").tag(true)
             }
             .pickerStyle(.inline)
             Divider()
@@ -1717,7 +1723,9 @@ struct AttachmentThumb: View {
             .resizable()
             .aspectRatio(contentMode: .fill)
             .frame(width: w, height: h)
+            .clipped()                                   // the filled image must not reach past its own tile
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
             .overlay(alignment: .topTrailing) {
                 Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { chat.removeAttachment(attachment) } } label: {

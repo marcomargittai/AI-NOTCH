@@ -44,6 +44,7 @@ final class SnapController {
         restoreWork?.cancel()
         if let m = scrollMonitor { NSEvent.removeMonitor(m); scrollMonitor = nil }
         if isSelecting { cancel() }
+        NSCursor.arrow.set()
         guard let w = window else { return }
         if w.snapView.isAnimating { return }      // let a flying thumbnail land; it orders out itself
         w.orderOut(nil)
@@ -256,6 +257,21 @@ final class SnapView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { false }
+
+    // Crosshair everywhere outside the open notch: you can drag here to take a picture.
+    private var tracking: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseMoved,
+                                                      .mouseEnteredAndExited, .cursorUpdate], owner: self)
+        addTrackingArea(t)
+        tracking = t
+    }
+    override func cursorUpdate(with e: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseEntered(with e: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseMoved(with e: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseExited(with e: NSEvent) { NSCursor.arrow.set() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func layout() {
@@ -308,7 +324,6 @@ final class SnapView: NSView {
         guard let s = start else { return }
         guard selecting else { controller?.clicked(); return }
         selecting = false
-        NSCursor.arrow.set()
         let p = convert(e.locationInWindow, from: nil)
         let r = rect(s, p)
         // hand back a global rect
@@ -387,7 +402,7 @@ final class SnapView: NSView {
     func cancelSelection() {
         selecting = false
         start = nil
-        NSCursor.arrow.set()
+        NSCursor.crosshair.set()
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.18)
         dim.opacity = 0; frameLayer.opacity = 0; corners.opacity = 0; labelPill.opacity = 0
