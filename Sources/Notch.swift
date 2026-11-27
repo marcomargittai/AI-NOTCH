@@ -788,7 +788,19 @@ final class NotchController {
         return p
     }
 
-    private func setCanvas(_ r: NSRect) {
+    /// One window size for every mode: big enough for the full chat, the panel, the alert and
+    /// the droplet. Resizing the window mid-animation caused one-frame jumps when opening and
+    /// closing quickly; with a fixed stage only the shape moves. Transparent pixels pass clicks
+    /// through, so the extra room blocks nothing.
+    private func stage(_ g: NotchGeometry) -> NSRect {
+        let wing = NSRect(x: g.notch.minX - 4, y: g.notch.minY, width: max(g.notch.width, 140) + 100, height: g.notch.height)
+        return fullCanvas(g).union(bigCanvas(g)).union(magnetCanvas(wing)).union(magnetCanvas(alertRect(g)))
+            .union(magnetCanvas(idleCanvas(g)))
+    }
+
+    private func setCanvas(_ requested: NSRect) {
+        let r = model.geo.map { stage($0) } ?? requested
+        guard r != canvasRect || panel == nil else { return }
         canvasRect = r
         model.canvas = r.size
         if let g = model.geo { model.hotZone = local(hotZoneRect(g)) }
@@ -873,10 +885,10 @@ final class NotchController {
         var from = shapeGlobal
         if !wasVisible || from == .zero, let g = model.geo { from = hiddenRect(g) }
 
-        let union = canvasRect.union(from).union(target).union(finalCanvas ?? target)
-        let needed = wasVisible ? union : from.union(target).union(finalCanvas ?? target)
-        if needed != canvasRect {
-            setCanvas(needed)
+        // the stage only changes with the screen; then (and on first show) start from `from`
+        let before = canvasRect
+        setCanvas(target)
+        if canvasRect != before || !wasVisible {
             var t = Transaction(); t.disablesAnimations = true
             withTransaction(t) {
                 model.shape = local(from)
@@ -897,14 +909,6 @@ final class NotchController {
         let gen = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             guard let self, self.generation == gen else { return }
-            if let fc = finalCanvas, fc != self.canvasRect {
-                self.setCanvas(fc)
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) {
-                    self.model.shape = self.local(target)
-                    self.model.content = self.local(target)
-                }
-            }
             completion?()
         }
     }
@@ -1037,7 +1041,21 @@ struct DragSurface: View {
     }
 }
 
+/// The finished dot grows a touch under the cursor, so it feels pressable.
+private struct HoverGrow: ViewModifier {
+    var enabled: Bool
+    @State private var hover = false
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(enabled && hover ? 1.35 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: hover)
+            .background(Color.black.opacity(0.001).frame(width: 22, height: 24).onHover { hover = $0 })
+    }
+}
+
 extension View {
+    func hoverGrow(_ enabled: Bool = true) -> some View { modifier(HoverGrow(enabled: enabled)) }
+
     /// Drag to open / close / stretch the notch.
     func notchDrag() -> some View {
         gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
@@ -1064,6 +1082,7 @@ struct CompactView: View {
                 // into a small white dot (click it to go to that chat)
                 if running > 0 || store.unseenCount > 0 {
                     RingDot(count: running, waiting: store.isWaiting, dot: running == 0)
+                        .hoverGrow(running == 0)
                         .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -1075,6 +1094,7 @@ struct CompactView: View {
                 if running > 0 && store.unseenCount > 0 {
                     Circle().fill(Color.white)
                         .frame(width: 6, height: 6)
+                        .hoverGrow()
                         .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                         .onTapGesture { NotchController.shared.jumpToNextFinished() }
