@@ -231,6 +231,34 @@ final class NotchModel: ObservableObject {
 /// (by default the first click on an inactive window is swallowed).
 final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // Safety net under SwiftUI: right after the notch swaps its content (every open and close),
+    // SwiftUI can miss a click until the mouse moves. Each click is noted here, and if it didn't
+    // open, close or jump anywhere, the controller decides from the click position itself.
+    private var downAt: NSPoint?
+    private var downActions = 0
+
+    override func mouseDown(with e: NSEvent) {
+        downAt = e.locationInWindow
+        downActions = NotchController.shared.actions
+        dlog("click reached the notch window")
+        super.mouseDown(with: e)
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        super.mouseUp(with: e)
+        guard let d = downAt else { return }
+        downAt = nil
+        let up = e.locationInWindow
+        guard hypot(up.x - d.x, up.y - d.y) < 5 else { return }       // a drag, not a click
+        let before = downActions
+        let point = convert(up, from: nil)                              // flipped? hosting views are
+        let topLeft = isFlipped ? point : NSPoint(x: point.x, y: bounds.height - point.y)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            guard NotchController.shared.actions == before else { dlog("…handled by SwiftUI"); return }
+            NotchController.shared.missedClick(at: topLeft)
+        }
+    }
 }
 
 final class NotchPanel: NSPanel {
@@ -260,6 +288,26 @@ final class NotchController {
     private var hoveringAlert = false
 
     var isExpanded: Bool { state == .expanded || state == .full }
+    /// Bumped by every click-driven action, so the window can tell whether SwiftUI handled a click.
+    private(set) var actions = 0
+
+    /// A click SwiftUI didn't act on (`p` in window coordinates, top-left origin).
+    func missedClick(at p: CGPoint) {
+        switch state {
+        case .hidden, .compact:
+            if model.hotZone.contains(p) || model.shape.insetBy(dx: -2, dy: -2).contains(p) {
+                dlog("missed click → open")
+                expand()
+            }
+        case .expanded, .full:
+            // the strip level with the notch closes it
+            // (minus the right end, where the … menu sits)
+            let band = CGRect(x: model.shape.minX, y: model.shape.minY, width: max(0, model.shape.width - 70),
+                              height: model.geo?.notch.height ?? 32)
+            if band.contains(p) { dlog("missed click → close"); collapse() }
+        case .alert: break
+        }
+    }
 
     // sizes
     private let panelWidth: CGFloat = 480
@@ -373,6 +421,7 @@ final class NotchController {
 
     /// Pull the open panel far enough and it drops open into the full chat.
     func openFull() {
+        actions += 1
         guard let g = NotchGeometry.current() else { return }
         model.geo = g
         if !isExpanded { installDismissMonitors() }
@@ -385,6 +434,7 @@ final class NotchController {
 
     /// From the full chat back to the regular panel.
     func backToPanel() {
+        actions += 1
         guard state == .full, let g = NotchGeometry.current() else { return }
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
         model.focusToken += 1
@@ -490,6 +540,7 @@ final class NotchController {
     private func clickNearNotch() {
         guard let g = NotchGeometry.current() else { return }
         let m = NSEvent.mouseLocation
+        dlog("click went to another app at \(Int(m.x)),\(Int(m.y)) (state \(state))")
         // the same click may already have closed it (the "click outside" monitor): it's a toggle, not a reopen
         if CACurrentMediaTime() - lastCollapse < 0.3 { return }
         if isExpanded {
@@ -556,6 +607,7 @@ final class NotchController {
     private var lastOpen: CFTimeInterval = 0
 
     func expand() {
+        actions += 1
         guard let g = NotchGeometry.current() else { return }
         if !isExpanded { lastOpen = CACurrentMediaTime() }
         alertWork?.cancel()
@@ -574,6 +626,7 @@ final class NotchController {
     }
 
     func collapse() {
+        actions += 1
         SnapController.shared.deactivate()
         setSeeThrough(forSelection: nil)
         guard isExpanded, let g = NotchGeometry.current() else { return }
@@ -626,6 +679,7 @@ final class NotchController {
     /// Click on the spinner: go to the chat that's working (one that needs you first, else the
     /// most recently active). Only a quick chat running here? Then open the panel.
     func openRunning() {
+        actions += 1
         let others = store.running.filter { !$0.isQuickChat }
         guard let r = others.first(where: { $0.needsYou }) ?? others.max(by: { $0.lastEventAt < $1.lastEventAt }) else {
             expand(); return
@@ -637,6 +691,7 @@ final class NotchController {
 
     /// Click on the red dot: go straight to the oldest finished chat you haven't seen.
     func jumpToNextFinished() {
+        actions += 1
         guard let next = store.finished.last else { return }   // `finished` is newest first
         // clicking for a chat that's already on screen would look like nothing happened
         if store.isLookingAt(next) { store.markSeen(next); expand(); return }

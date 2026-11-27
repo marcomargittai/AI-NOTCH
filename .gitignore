@@ -1,3 +1,4 @@
 Claude Runs.app/
 .DS_Store
 *.dSYM/
+.debug-run.sh
