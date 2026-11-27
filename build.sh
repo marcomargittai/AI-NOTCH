@@ -24,5 +24,6 @@ cat > "$APP/Contents/Info.plist" <<PL
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PL
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# a stable designated requirement keeps macOS permissions (Screen Recording) across rebuilds
+codesign --force --sign - -r='designated => identifier "com.marco.clauderuns"' "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 echo "Built $(pwd)/$APP"

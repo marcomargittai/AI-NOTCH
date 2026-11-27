@@ -11,6 +11,16 @@ struct ChatItem: Identifiable, Equatable {
     let id = UUID()
     var kind: Kind
     var text: String
+    var images: [NSImage] = []
+}
+
+/// A picture waiting in the composer (a screenshot you dragged out, or a pasted image).
+struct Attachment: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL            // PNG/JPEG on disk, sent to Claude as an image block
+    let thumb: NSImage
+    let pixelSize: CGSize
+    static func == (a: Attachment, b: Attachment) -> Bool { a.id == b.id }
 }
 
 final class QuickChat: ObservableObject {
@@ -20,6 +30,10 @@ final class QuickChat: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var status: String?          // "Reading Header.tsx…"
     @Published var draft = ""
+    /// Pictures for the next message. They stay when you switch chats.
+    @Published private(set) var attachments: [Attachment] = []
+    /// A one-line hint above the composer (e.g. screen recording permission).
+    @Published var notice: String?
     @Published var folder: String {
         didSet {
             UserDefaults.standard.set(folder, forKey: "quickChatFolder")
@@ -136,25 +150,115 @@ final class QuickChat: ObservableObject {
 
     // MARK: actions
 
+    // MARK: attachments
+
+    static let shotsDir: URL = {
+        let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/menubar/shots")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    /// Adds a picture to the next message. Big ones are scaled to what Claude actually looks at
+    /// (about 1600 px on the long side), which also keeps the message small.
+    @discardableResult
+    func attach(_ image: CGImage) -> Attachment? {
+        let longest = CGFloat(max(image.width, image.height))
+        let scale = min(1, 1600 / max(longest, 1))
+        let w = Int((CGFloat(image.width) * scale).rounded()), h = Int((CGFloat(image.height) * scale).rounded())
+        var img = image
+        if scale < 1, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            if let scaled = ctx.makeImage() { img = scaled }
+        }
+        let rep = NSBitmapImageRep(cgImage: img)
+        var data = rep.representation(using: .png, properties: [:])
+        var ext = "png"
+        if (data?.count ?? 0) > 3_500_000 {
+            data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]); ext = "jpg"
+        }
+        guard let data else { return nil }
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let url = Self.shotsDir.appendingPathComponent("shot-\(stamp).\(ext)")
+        do { try data.write(to: url) } catch { return nil }
+        pruneShots()
+        let a = Attachment(url: url, thumb: Self.thumbnail(img),
+                           pixelSize: CGSize(width: w, height: h))
+        attachments.append(a)
+        notice = nil
+        return a
+    }
+
+    /// A small copy for the chat box and sent messages (the full picture stays on disk).
+    private static func thumbnail(_ img: CGImage) -> NSImage {
+        let s = min(1, 280 / CGFloat(max(img.width, img.height, 1)))
+        let w = max(1, Int(CGFloat(img.width) * s)), h = max(1, Int(CGFloat(img.height) * s))
+        guard s < 1, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let small = ctx.makeImage() ?? img
+        return NSImage(cgImage: small, size: NSSize(width: w, height: h))
+    }
+
+    func removeAttachment(_ a: Attachment) {
+        attachments.removeAll { $0.id == a.id }
+    }
+
+    /// Paste: an image on the clipboard goes into the composer. Returns false if there was none.
+    func pasteImage() -> Bool {
+        let pb = NSPasteboard.general
+        // text wins: a copied file name or snippet should paste as text
+        if pb.string(forType: .string) != nil { return false }
+        guard let img = NSImage(pasteboard: pb),
+              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+        attach(cg)
+        return true
+    }
+
+    /// Screenshots older than a day are deleted.
+    private func pruneShots() {
+        let fm = FileManager.default
+        let pending = Set(attachments.map(\.url.lastPathComponent))
+        let cutoff = Date().addingTimeInterval(-86_400)
+        for f in (try? fm.contentsOfDirectory(at: Self.shotsDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+            if m < cutoff && !pending.contains(f.lastPathComponent) { try? fm.removeItem(at: f) }
+        }
+    }
+
+    var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRunning else { return }
+        let pics = attachments
+        guard !text.isEmpty || !pics.isEmpty, !isRunning else { return }
         guard let cli = Self.cliURL() else {
             items.append(ChatItem(kind: .error, text: "Couldn't find Claude Code. Install the Claude app or the Claude Code CLI."))
             return
         }
         draft = ""
+        attachments = []
+        notice = nil
         if items.isEmpty, let t = target {
             items.append(ChatItem(kind: .note, text: "Continuing from “\(t.headline)”. The original chat stays as it is."))
         }
-        items.append(ChatItem(kind: .user, text: text))
+        items.append(ChatItem(kind: .user, text: text, images: pics.map(\.thumb)))
         status = "Thinking…"
         isRunning = true
         gotResult = false
         stderrTail = ""
         buffer = Data()
 
-        var args = ["-p", text, "--output-format", "stream-json", "--verbose",
+        // The message goes in on stdin as stream-json, so pictures travel as real image blocks.
+        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--permission-mode", "auto"]
         if let sid = sessionId {
             args += ["--resume", sid]
@@ -172,10 +276,10 @@ final class QuickChat: ObservableObject {
         for k in env.keys where k.hasPrefix("CLAUDE_CODE_") || k == "CLAUDECODE" { env[k] = nil }
         p.environment = env
 
-        let out = Pipe(), err = Pipe()
+        let out = Pipe(), err = Pipe(), inp = Pipe()
         p.standardOutput = out
         p.standardError = err
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = inp
         out.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
             guard !d.isEmpty else { return }
@@ -194,11 +298,37 @@ final class QuickChat: ObservableObject {
         do {
             try p.run()
             process = p
+            let h = inp.fileHandleForWriting
+            _ = fcntl(h.fileDescriptor, F_SETNOSIGPIPE, 1)     // the CLI may quit before reading it all
+            DispatchQueue.global(qos: .userInitiated).async {
+                let payload = Self.userMessage(text: text, images: pics)
+                try? h.write(contentsOf: payload)
+                try? h.close()
+            }
         } catch {
             isRunning = false
             status = nil
+            attachments = pics
             items.append(ChatItem(kind: .error, text: "Couldn't start Claude Code: \(error.localizedDescription)"))
         }
+    }
+
+    /// One stream-json user message: the pictures first, then your text.
+    private static func userMessage(text: String, images: [Attachment]) -> Data {
+        var content: [[String: Any]] = []
+        for a in images {
+            guard let d = try? Data(contentsOf: a.url) else { continue }
+            content.append(["type": "image",
+                            "source": ["type": "base64",
+                                       "media_type": a.url.pathExtension == "jpg" ? "image/jpeg" : "image/png",
+                                       "data": d.base64EncodedString()]])
+        }
+        let words = text.isEmpty ? "Here's a screenshot." : text
+        content.append(["type": "text", "text": words])
+        let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
+        var data = (try? JSONSerialization.data(withJSONObject: msg)) ?? Data()
+        data.append(0x0A)
+        return data
     }
 
     func stop() {

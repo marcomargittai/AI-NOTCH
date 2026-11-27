@@ -182,6 +182,11 @@ final class RunStore: ObservableObject {
     @Published var soundEnabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(soundEnabled, forKey: "soundEnabled") }
     }
+    /// How a finished chat shows up: a small banner from the notch (default), or quietly,
+    /// with the spinner turning into a white dot.
+    @Published var subtleFinish = UserDefaults.standard.bool(forKey: "subtleFinish") {
+        didSet { UserDefaults.standard.set(subtleFinish, forKey: "subtleFinish") }
+    }
     /// Called when something deserves the user's attention (notch alert).
     var onAlert: ((Run, AlertKind) -> Void)?
     /// Whether the quick-chat panel is open (quick chats count as seen while it is).

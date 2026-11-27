@@ -130,13 +130,15 @@ struct FullChatView: View {
             topBand
             HStack(spacing: 0) {
                 sidebar
-                    .frame(width: 210)
+                    .frame(width: 214)
                 Rectangle().fill(Color.white.opacity(0.07)).frame(width: 1)
                     .padding(.vertical, 6)
                 conversation
             }
+            .padding(.horizontal, 24)      // the ears (14) plus breathing room
         }
-        .padding(.bottom, 14)
+        .padding(.bottom, 22)
+        .background(DragSurface())
         .onAppear { TranscriptLoader.shared.follow(chat.target); TranscriptLoader.shared.start() }
         .onDisappear { TranscriptLoader.shared.stop() }
         .onChange(of: chat.target?.id) { _, _ in TranscriptLoader.shared.follow(chat.target) }
@@ -151,7 +153,7 @@ struct FullChatView: View {
                 .onTapGesture { NotchController.shared.collapse() }
                 .notchDrag()
             SettingsMenu(hooksInstalled: $hooksInstalled)
-                .padding(.trailing, 12)
+                .padding(.trailing, 30)
         }
         .frame(height: geo.notch.height)
     }
@@ -183,13 +185,18 @@ struct FullChatView: View {
                 .foregroundStyle(.white.opacity(0.3))
                 .padding(.horizontal, 10).padding(.top, 6)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 2) {
-                    ForEach(store.recentChats) { r in SidebarRow(run: r) }
+            GeometryReader { box in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 2) {
+                        ForEach(store.recentChats) { r in SidebarRow(run: r) }
+                    }
+                    // the empty space under the list can be grabbed to move the whole thing
+                    .frame(minHeight: box.size.height, alignment: .top)
+                    .background(DragSurface())
                 }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 2).padding(.trailing, 10)
         .padding(.top, 4)
     }
 
@@ -201,6 +208,7 @@ struct FullChatView: View {
         VStack(spacing: 10) {
             header
             ScrollViewReader { proxy in
+              GeometryReader { box in
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if history.loading && history.messages.isEmpty {
@@ -217,7 +225,11 @@ struct FullChatView: View {
                         }
                         ForEach(chat.items) { item in
                             switch item.kind {
-                            case .user: MessageBubble(fromUser: true, text: item.text)
+                            case .user:
+                                if !item.images.isEmpty {
+                                    HStack { Spacer(minLength: 80); SentImages(images: item.images) }
+                                }
+                                if !item.text.isEmpty { MessageBubble(fromUser: true, text: item.text) }
                             case .assistant: MessageBubble(fromUser: false, text: item.text)
                             case .note:
                                 Text(item.text).font(.system(size: 11)).foregroundStyle(.white.opacity(0.35))
@@ -236,14 +248,17 @@ struct FullChatView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 6)
+                    .frame(minHeight: box.size.height, alignment: .top)
+                    .background(DragSurface())
                 }
+              }
                 .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: history.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: chat.items) { _, _ in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: chat.status) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
             Composer(model: model)
-                .padding(.horizontal, 14)
+                .padding(.leading, 16)
         }
     }
 

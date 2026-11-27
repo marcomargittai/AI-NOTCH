@@ -99,25 +99,32 @@ struct NotchShape: Shape {
         p.addLine(to: CGPoint(x: r.minX + e, y: r.maxY - b))
         p.addQuadCurve(to: CGPoint(x: r.minX + e + b, y: r.maxY), control: CGPoint(x: r.minX + e, y: r.maxY))
 
-        // droplet: a smooth bell (gaussian) sag that can sit anywhere along the bottom edge,
-        // fading out softly before the corners
+        // droplet: a wide, shallow belly with a soft, flat-ish bottom and long smooth shoulders
+        // (a plateau eased out with smootherstep, so there is no point and no kink anywhere).
+        // It can sit anywhere along the bottom edge and blends out before the corners.
         let flatL = r.minX + e + b, flatR = r.maxX - e - b
         let depth = min(dropDepth, Self.dropRoom - 1)
         if depth > 0.3, flatR - flatL > 8 {
             let span = flatR - flatL
-            let sigma = max(12, min(dropWidth / 2.6, span / 3))
-            // near an end the sag gets smaller rather than squeezed into the corner
-            let cx = min(max(dropX, flatL + sigma * 0.45), flatR - sigma * 0.45)
-            var fit = min(1, min(cx - flatL, flatR - cx) / (sigma * 1.4))
+            let half = max(16, min(dropWidth / 2, span * 0.5))
+            let plateau: CGFloat = 0.3                       // share of the half-width that stays flat
+            // near an end the belly gets shallower rather than squeezed into the corner
+            let cx = min(max(dropX, flatL + half * 0.35), flatR - half * 0.35)
+            var fit = min(1, min(cx - flatL, flatR - cx) / (half * 0.9))
             fit = fit * fit * (3 - 2 * fit)
-            let d = depth * (0.35 + 0.65 * fit)
-            let fade = max(10, min(sigma * 0.9, span / 4))
-            let n = max(16, Int(span / 4))
+            let d = depth * (0.45 + 0.55 * fit)
+            let fade = max(12, min(half * 0.55, span / 3))
+            let n = max(24, Int(span / 3))
             for i in 0...n {
                 let x = flatL + span * CGFloat(i) / CGFloat(n)
-                let g = exp(-pow((x - cx) / sigma, 2))
+                let u = abs(x - cx) / half
+                var g: CGFloat = 1
+                if u >= 1 { g = 0 } else if u > plateau {
+                    let s = (u - plateau) / (1 - plateau)
+                    g = 1 - s * s * s * (s * (s * 6 - 15) + 10)   // smootherstep
+                }
                 var edge = min(1, (x - flatL) / fade, (flatR - x) / fade)
-                edge = edge * edge * (3 - 2 * edge)
+                edge = edge * edge * edge * (edge * (edge * 6 - 15) + 10)
                 p.addLine(to: CGPoint(x: x, y: r.maxY + d * g * edge))
             }
         }
@@ -282,7 +289,7 @@ final class NotchController {
     /// Where the panel's ears sit: under the black strip in full screen, else at the top edge.
     private func stripEarY(_ g: NotchGeometry) -> CGFloat { g.hasNotch && g.fullScreen ? g.notch.height : 0 }
 
-    private func expandedWidth(_ g: NotchGeometry) -> CGFloat { max(panelWidth, g.notch.width + 220) + 16 }
+    private func expandedWidth(_ g: NotchGeometry) -> CGFloat { max(panelWidth, g.notch.width + 220) + 32 }
 
     private func expandedRect(_ g: NotchGeometry) -> NSRect {
         let w = expandedWidth(g)
@@ -311,6 +318,7 @@ final class NotchController {
         if !isExpanded { installDismissMonitors() }
         chat.applyDefaultTarget(store.latestRun)
         go(.full, to: fullRect(g), finalCanvas: fullCanvas(g), bottom: 26, ear: 14, earY: stripEarY(g))
+        activateSnap(g)
         panel?.makeKey()
         model.focusToken += 1
     }
@@ -367,6 +375,7 @@ final class NotchController {
         case .expanded: place(canvas: bigCanvas(g), shape: expandedRect(g), animated: false)
         case .full: place(canvas: fullCanvas(g), shape: fullRect(g), animated: false)
         }
+        if isExpanded { activateSnap(g) }
     }
 
     private func goCompact(_ g: NotchGeometry) {
@@ -410,6 +419,18 @@ final class NotchController {
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { e in moved(); return e }) {
             mouseMonitors.append(m)
         }
+        // Safety net for the very top pixel row: there macOS sometimes hands the click to the
+        // menu bar instead of our window. A click in the hot zone opens the panel either way.
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown], handler: { [weak self] _ in
+            self?.clickNearNotch()
+        }) { mouseMonitors.append(m) }
+    }
+
+    private func clickNearNotch() {
+        guard state == .hidden || state == .compact, let g = NotchGeometry.current() else { return }
+        let m = NSEvent.mouseLocation
+        let zone = (g.hasNotch ? g.notch : idleCanvas(g)).union(shapeGlobal)
+        if m.y >= g.screen.maxY - 1.5, m.x >= zone.minX, m.x <= zone.maxX { expand() }
     }
 
     /// The bottom edge of the notch reaches toward a nearby cursor like a drop of water:
@@ -420,7 +441,7 @@ final class NotchController {
         let body = shapeGlobal
         guard body.width > 0, g.screen.contains(m) || m.y >= g.screen.maxY - 1 else { relaxDrop(); return }
 
-        let reach: CGFloat = 110, side: CGFloat = 70
+        let reach: CGFloat = 130, side: CGFloat = 80
         let below = body.minY - m.y                                      // > 0 under the shape
         let outside = max(body.minX + 8 - m.x, 0, m.x - (body.maxX - 8)) // sideways distance past the ends
         guard below < reach, below > -body.height - 2, outside < side else { relaxDrop(); return }
@@ -430,8 +451,8 @@ final class NotchController {
         var t = max(0, min(1, v * h))
         t = t * t * (3 - 2 * t)                                          // smoothstep
 
-        let depth = 2 + 7 * t                          // subtle, deeper as you come close
-        let width = 110 + 90 * t                       // broad sag centred under the cursor
+        let depth = 3 + 10 * t                         // visible, deeper as you come close
+        let width = 180 + 130 * t                      // a broad belly centred under the cursor
         let x = min(max(m.x, body.minX + 10), body.maxX - 10) - body.minX
         if !dropActive {
             dropActive = true
@@ -451,7 +472,7 @@ final class NotchController {
         // let go like water: a quick, slightly wobbly retreat
         withAnimation(.spring(response: 0.34, dampingFraction: 0.45)) {
             model.dropDepth = 0
-            model.dropWidth = 180
+            model.dropWidth = 220
         }
     }
 
@@ -468,10 +489,12 @@ final class NotchController {
         panel?.makeKey()
         model.focusToken += 1
         installDismissMonitors()
+        activateSnap(g)
         for r in store.finished where r.isQuickChat { store.markSeen(r) }
     }
 
     func collapse() {
+        SnapController.shared.deactivate()
         guard isExpanded, let g = NotchGeometry.current() else { return }
         removeDismissMonitors()
         panel?.resignKey()
@@ -479,6 +502,20 @@ final class NotchController {
     }
 
     func toggle() { isExpanded ? collapse() : expand() }
+
+    /// While open, dragging anywhere else on this screen frames a screenshot for the chat.
+    private func activateSnap(_ g: NotchGeometry) {
+        guard let s = NSScreen.screens.first(where: { $0.frame == g.screen }) ?? NSScreen.main else { return }
+        SnapController.shared.activate(on: s)
+    }
+
+    /// Where a new screenshot lands: the left end of the chat box (global coordinates).
+    func composerDropPoint() -> NSPoint? {
+        guard isExpanded, shapeGlobal.width > 0 else { return nil }
+        let left = state == .full ? shapeGlobal.minX + 24 + 214 + 16 : shapeGlobal.minX + PanelView.side
+        let fromBottom: CGFloat = state == .full ? 50 : (store.running.isEmpty && store.finished.isEmpty ? 64 : 46)
+        return NSPoint(x: left + 40, y: shapeGlobal.minY + fromBottom)
+    }
 
     func focusComposer() {
         panel?.makeKey()
@@ -527,8 +564,8 @@ final class NotchController {
                 withTransaction(t) { model.dropX = w - model.shape.minX }
             }
             withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.7)) {
-                model.dropDepth = min(NotchShape.dropRoom - 1, 2 + rubber(dy, limit: 14))
-                model.dropWidth = 130 + min(dy, 60)
+                model.dropDepth = min(NotchShape.dropRoom - 1, 3 + rubber(dy, limit: 16))
+                model.dropWidth = 200 + min(dy, 80)
             }
         case .alert: break
         }
@@ -582,7 +619,7 @@ final class NotchController {
                 }
             }
         case .hidden, .compact:
-            if dy > 30 || predicted > 90 {
+            if dy > 30 || predicted > 90 || hypot(d.width, d.height) < 14 {
                 dropActive = false
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { model.dropDepth = 0 }
                 expand()
@@ -597,6 +634,8 @@ final class NotchController {
 
     func showAlert(_ a: AlertInfo) {
         guard !isExpanded else { return }                  // the open panel already shows it
+        // quiet mode: finished chats only turn the spinner into a dot (needing your OK still alerts)
+        if store.subtleFinish && a.kind != .waiting { refresh(); return }
         if case .alert = state { alertQueue.append(a); return }
         presentAlert(a)
     }
@@ -800,7 +839,15 @@ final class NotchController {
             self?.collapse()
         }) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
-            if e.keyCode == 53 { self?.collapse(); return nil }                         // Esc
+            if e.keyCode == 53 {                                                        // Esc
+                if SnapController.shared.isSelecting { SnapController.shared.cancel() } else { self?.collapse() }
+                return nil
+            }
+            if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "v",   // paste a picture
+               self?.chat.pasteImage() == true {
+                self?.model.focusToken += 1
+                return nil
+            }
             if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "n" {  // ⌘N
                 self?.chat.startNewChat(); self?.model.focusToken += 1; return nil
             }
@@ -902,6 +949,15 @@ struct NotchRootView: View {
     }
 }
 
+/// Empty space that still moves the whole thing like water: drag up to close, down to grow.
+struct DragSurface: View {
+    var body: some View {
+        Color.black.opacity(0.001)
+            .contentShape(Rectangle())
+            .notchDrag()
+    }
+}
+
 extension View {
     /// Drag to open / close / stretch the notch.
     func notchDrag() -> some View {
@@ -925,19 +981,26 @@ struct CompactView: View {
         HStack(spacing: 0) {
             if geo.hasNotch { Color.clear.frame(width: earInset + geo.notch.width) }
             HStack(spacing: 8) {
-                if running > 0 {
-                    RingCount(count: running, waiting: store.isWaiting)
+                // one glyph that is the spinning ring while chats run and contracts into the
+                // badge dot when the last one finishes
+                if running > 0 || store.unseenCount > 0 {
+                    RingDot(count: running, waiting: store.isWaiting, dot: running == 0, dotColor: dotColor)
+                        .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
-                        .onTapGesture { NotchController.shared.expand() }
-                        .help("Show your chats")
+                        .onTapGesture {
+                            if running == 0 { NotchController.shared.jumpToNextFinished() } else { NotchController.shared.expand() }
+                        }
+                        .help(running == 0 ? (store.unseenCount == 1 ? "Open the finished chat" : "Open the next finished chat")
+                                           : "Show your chats")
                 }
-                if store.unseenCount > 0 {
-                    Circle().fill(Color(nsColor: .systemRed))
+                if running > 0 && store.unseenCount > 0 {
+                    Circle().fill(dotColor)
                         .frame(width: 8, height: 8)
                         .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
                         .onTapGesture { NotchController.shared.jumpToNextFinished() }
                         .help(store.unseenCount == 1 ? "Open the finished chat" : "Open the next finished chat")
+                        .transition(.scale(scale: 0.2).combined(with: .opacity))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -950,6 +1013,60 @@ struct CompactView: View {
         .onHover { hover = $0 }
         .animation(.spring(duration: 0.3), value: running)
         .animation(.spring(duration: 0.3), value: store.unseenCount)
+    }
+
+    private var dotColor: Color { store.subtleFinish ? .white : Color(nsColor: .systemRed) }
+}
+
+/// The ring with the running count, which can contract into a solid badge dot:
+/// the ring shrinks while its stroke thickens inward until it is filled, with a small pop.
+struct RingDot: View {
+    let count: Int
+    var waiting = false
+    var dot: Bool
+    var dotColor: Color
+    @State private var shownCount = 1
+
+    var body: some View {
+        let t: CGFloat = dot ? 1 : 0
+        ZStack {
+            Annulus(t: t)
+                .fill(dot ? dotColor : Color.white.opacity(0.18), style: FillStyle(eoFill: true))
+            ArcSpinner(color: waiting ? .systemPink : .white, lineWidth: 1.6, period: 1.1)
+                .frame(width: 18, height: 18)
+                .opacity(dot ? 0 : 1)
+                .scaleEffect(dot ? 0.35 : 1)
+                .rotationEffect(.degrees(dot ? 200 : 0))
+            Text("\(shownCount)")
+                .font(.system(size: shownCount > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
+                .foregroundStyle(waiting ? Color.pink : Color.white)
+                .contentTransition(.numericText())
+                .opacity(dot ? 0 : 1)
+                .scaleEffect(dot ? 0.4 : 1)
+        }
+        .frame(width: 18, height: 18)
+        .animation(.spring(response: 0.55, dampingFraction: 0.58), value: dot)
+        .animation(.easeInOut(duration: 0.35), value: dotColor)
+        .onAppear { if count > 0 { shownCount = count } }
+        .onChange(of: count) { _, c in if c > 0 { withAnimation(.spring(duration: 0.3)) { shownCount = c } } }
+    }
+}
+
+/// A ring (t = 0) that becomes a filled dot (t = 1): outer edge shrinks, inner hole closes.
+struct Annulus: Shape {
+    var t: CGFloat
+    var animatableData: CGFloat { get { t } set { t = newValue } }
+
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let outer = 9 + (4 - 9) * t                    // 18 pt ring → 8 pt dot
+        let inner = max(0, 7.4 * (1 - t * 1.35))       // the hole closes a little early: a solid landing
+        var p = Path()
+        p.addEllipse(in: CGRect(x: c.x - outer, y: c.y - outer, width: outer * 2, height: outer * 2))
+        if inner > 0.05 {
+            p.addEllipse(in: CGRect(x: c.x - inner, y: c.y - inner, width: inner * 2, height: inner * 2))
+        }
+        return p
     }
 }
 
@@ -1135,15 +1252,19 @@ struct PanelView: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.horizontal, PanelView.side)
+        .padding(.bottom, 18)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { p in Color.clear.preference(key: PanelHeightKey.self, value: p.size.height) })
         .onPreferenceChange(PanelHeightKey.self) { h in
             if h > 0, abs(model.panelHeight - h) > 0.5 { model.panelHeight = h }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .background(DragSurface())
     }
+
+    /// Inner margin: the ear (12) plus breathing room, so nothing sits on the curved sides.
+    static let side: CGFloat = 30
 
     /// The row level with the notch / menu bar: clicking it closes the panel again
     /// (the same spot that opened it). The menu sits at the right.
@@ -1157,8 +1278,8 @@ struct PanelView: View {
             SettingsMenu(hooksInstalled: $hooksInstalled)
         }
         .frame(height: geo.notch.height)
-        .padding(.horizontal, -16)          // reach the panel's edges
-        .padding(.trailing, 12)
+        .padding(.horizontal, -PanelView.side)          // reach the panel's edges
+        .padding(.trailing, 24)
     }
 
     private var setupBanner: some View {
@@ -1198,6 +1319,12 @@ struct SettingsMenu: View {
 
     var body: some View {
         Menu {
+            Picker("When a Chat Finishes", selection: $store.subtleFinish) {
+                Text("Show a Banner").tag(false)
+                Text("Just a White Dot").tag(true)
+            }
+            .pickerStyle(.inline)
+            Divider()
             Toggle("Sound", isOn: $store.soundEnabled)
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isOn }))
             Divider()
@@ -1363,14 +1490,19 @@ struct ConversationView: View {
     @ViewBuilder private func bubble(_ item: ChatItem) -> some View {
         switch item.kind {
         case .user:
-            HStack {
-                Spacer(minLength: 60)
-                Text(item.text)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.1)))
-                    .textSelection(.enabled)
+            if !item.images.isEmpty {
+                HStack { Spacer(minLength: 60); SentImages(images: item.images) }
+            }
+            if !item.text.isEmpty {
+                HStack {
+                    Spacer(minLength: 60)
+                    Text(item.text)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.1)))
+                        .textSelection(.enabled)
+                }
             }
         case .assistant:
             Text(Self.markdown(item.text))
@@ -1409,19 +1541,35 @@ struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             context
-            HStack(alignment: .center, spacing: 8) {
-                TextField(placeholder, text: $chat.draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.white)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .onSubmit { chat.send() }
-                sendButton
+            if let n = chat.notice { notice(n) }
+            VStack(alignment: .leading, spacing: 8) {
+                if !chat.attachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(chat.attachments) { a in
+                                AttachmentThumb(attachment: a)
+                                    .transition(.scale(scale: 0.5, anchor: .bottomLeading).combined(with: .opacity))
+                            }
+                        }
+                        .padding(.top, 8).padding(.leading, 8).padding(.trailing, 4)
+                    }
+                }
+                HStack(alignment: .center, spacing: 8) {
+                    TextField(placeholder, text: $chat.draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.white)
+                        .lineLimit(1...6)
+                        .focused($focused)
+                        .onSubmit { chat.send() }
+                    sendButton
+                }
+                .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
+                .frame(minHeight: 38)
             }
-            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
-            .frame(minHeight: 38)
-            .background(RoundedRectangle(cornerRadius: 19, style: .continuous).fill(Color.white.opacity(0.09)))
+            .background(RoundedRectangle(cornerRadius: chat.attachments.isEmpty ? 19 : 16, style: .continuous)
+                .fill(Color.white.opacity(0.09)))
+            .animation(.spring(response: 0.32, dampingFraction: 0.78), value: chat.attachments)
         }
         .onChange(of: model.focusToken) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
@@ -1443,13 +1591,33 @@ struct Composer: View {
         .padding(.horizontal, 6)
     }
 
+    private func notice(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "camera.viewfinder").font(.system(size: 11, weight: .semibold))
+            Text(text).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if text.contains("Screen Recording") {
+                Button("Open Settings") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                }
+                .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+            }
+            Button { chat.notice = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                .buttonStyle(.plain)
+        }
+        .foregroundStyle(.white.opacity(0.55))
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+
     private var placeholder: String {
+        if !chat.attachments.isEmpty && chat.draft.isEmpty { return "Say what to look at…" }
         if chat.hasConversation { return "Reply…" }
         return chat.target != nil ? "Message this chat…" : "Ask Claude…"
     }
 
     @ViewBuilder private var sendButton: some View {
-        let empty = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let empty = !chat.canSend
         Button {
             chat.isRunning ? chat.stop() : chat.send()
         } label: {
@@ -1468,6 +1636,59 @@ struct Composer: View {
 }
 
 /// "Talking to …": continue one of your recent chats, or start a new one in a project.
+/// A screenshot waiting in the chat box: click to look at it, × to remove it.
+struct AttachmentThumb: View {
+    let attachment: Attachment
+    @ObservedObject var chat = QuickChat.shared
+    @State private var hover = false
+
+    var body: some View {
+        let s = attachment.pixelSize
+        let h: CGFloat = 44
+        let w = min(96, max(32, h * s.width / max(s.height, 1)))
+        Image(nsImage: attachment.thumb)
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .frame(width: w, height: h)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            .overlay(alignment: .topTrailing) {
+                Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { chat.removeAttachment(attachment) } } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 7.5, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(Color.white.opacity(0.92)))
+                }
+                .buttonStyle(.plain)
+                .offset(x: 5, y: -5)
+                .opacity(hover ? 1 : 0)
+                .help("Remove")
+            }
+            .scaleEffect(hover ? 1.03 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hover)
+            .onHover { hover = $0 }
+            .onTapGesture { NSWorkspace.shared.open(attachment.url) }
+            .help("Screenshot · click to view")
+    }
+}
+
+/// Pictures you sent, shown small in your message.
+struct SentImages: View {
+    let images: [NSImage]
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(images.enumerated()), id: \.offset) { _, img in
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: min(140, 70 * img.size.width / max(img.size.height, 1)), height: 70)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+}
+
 struct TargetMenu: View {
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var store = RunStore.shared
