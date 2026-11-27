@@ -163,7 +163,7 @@ struct NotchShape: Shape {
         let outside = max(0, L - cx, cx - R)
         let out = min(1, outside / reach)
         // under the notch it hangs below the body; beside it, it is a smaller blob from the top edge
-        let amp = (H + depth) * (1 - 0.5 * out * out)
+        let amp = (H + depth) * (1 - 0.65 * out)
         let half = max(24, dropWidth / 2 * (1 - 0.25 * out))
         let plateau: CGFloat = 0.3
         func drop(_ x: CGFloat) -> CGFloat {
@@ -688,8 +688,8 @@ final class NotchController {
         var t = max(0, min(1, v * h))
         t = t * t * (3 - 2 * t)                                          // smoothstep
 
-        let depth = min(NotchShape.dropRoom - 1, 3 + 10 * t + 6 * pushBoost)   // deeper as you come close / push
-        let width = 180 + 130 * t                      // a broad belly centred under the cursor
+        let depth = min(NotchShape.dropRoom - 1, 2 + 6 * t + 4 * pushBoost)   // deeper as you come close / push
+        let width = 160 + 100 * t                      // a broad belly centred under the cursor
         // under the notch it follows you exactly; beside it, it reaches out toward you
         let x = min(max(m.x, body.minX - NotchShape.sideReach), body.maxX + NotchShape.sideReach) - body.minX
         if !dropActive {

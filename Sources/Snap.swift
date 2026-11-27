@@ -67,7 +67,7 @@ final class SnapController {
         w.ignoresMouseEvents = false
         w.snapView.reset()
         w.orderFrontRegardless()
-        NSCursor.crosshair.set()
+        NSCursor.screenshot.set()
         dlog("⌥ held → screenshot layer armed")
     }
 
@@ -359,9 +359,9 @@ final class SnapView: NSView {
         addTrackingArea(t)
         tracking = t
     }
-    override func cursorUpdate(with e: NSEvent) { NSCursor.crosshair.set() }
-    override func mouseEntered(with e: NSEvent) { NSCursor.crosshair.set() }
-    override func mouseMoved(with e: NSEvent) { NSCursor.crosshair.set(); NotchController.shared.hoverCheck() }
+    override func cursorUpdate(with e: NSEvent) { NSCursor.screenshot.set() }
+    override func mouseEntered(with e: NSEvent) { NSCursor.screenshot.set() }
+    override func mouseMoved(with e: NSEvent) { NSCursor.screenshot.set(); NotchController.shared.hoverCheck() }
     override func mouseExited(with e: NSEvent) { NSCursor.arrow.set() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -402,7 +402,7 @@ final class SnapView: NSView {
             controller?.selectionBegan()
             appear()
         }
-        NSCursor.crosshair.set()
+        NSCursor.screenshot.set()
         let r = rect(s, p)
         update(r, cursor: p)
         if let w = window {
@@ -493,7 +493,7 @@ final class SnapView: NSView {
     func cancelSelection() {
         selecting = false
         start = nil
-        NSCursor.crosshair.set()
+        NSCursor.screenshot.set()
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.18)
         dim.opacity = 0; frameLayer.opacity = 0; corners.opacity = 0; labelPill.opacity = 0
