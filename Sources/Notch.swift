@@ -266,6 +266,22 @@ extension EnvironmentValues {
 final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    // Our own cursors (the magnifier over a thumbnail) are applied after SwiftUI's, every move,
+    // so SwiftUI resetting to the arrow can't make them flicker.
+    override func mouseMoved(with e: NSEvent) {
+        super.mouseMoved(with: e)
+        applyCursor(e)
+    }
+    override func cursorUpdate(with e: NSEvent) {
+        super.cursorUpdate(with: e)
+        applyCursor(e)
+    }
+    private func applyCursor(_ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let topLeft = isFlipped ? p : NSPoint(x: p.x, y: bounds.height - p.y)
+        ThumbCursor.cursor(at: topLeft)?.set()
+    }
+
     // Safety net under SwiftUI: right after the notch swaps its content (every open and close),
     // SwiftUI can swallow a click without acting on it, and it eats the mouse-up too. So each
     // click is noted on mouse-down; once the button is released, if nothing opened, closed or
@@ -1022,6 +1038,7 @@ final class NotchController {
         p.hidesOnDeactivate = false
         p.isMovable = false
         p.becomesKeyOnlyIfNeeded = false
+        p.acceptsMouseMovedEvents = true
         p.contentView = FirstClickHostingView(rootView: NotchRootView(model: model).environment(\.colorScheme, .dark))
         panel = p
         return p
@@ -2068,7 +2085,6 @@ struct AttachmentThumb: View {
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
                 .scaleEffect(hover ? 1.03 : 1)
                 .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hover)
-                .overlay(CursorArea(cursor: .zoomIn))
                 .contentShape(Rectangle())
                 .onTapGesture { PreviewController.shared.show(attachment) }
                 .help("Click to view and draw on it")
@@ -2088,29 +2104,35 @@ struct AttachmentThumb: View {
         .frame(width: w, height: h)
         .contentShape(Rectangle().inset(by: -6))        // includes the × corner, so it doesn't vanish under you
         .onHover { hover = $0 }
+        .background(GeometryReader { p in
+            let f = p.frame(in: .global)
+            Color.clear
+                .onAppear { ThumbCursor.set(attachment.id, f) }
+                .onChange(of: f) { _, nf in ThumbCursor.set(attachment.id, nf) }
+        })
+        .onDisappear { ThumbCursor.remove(attachment.id) }
     }
 }
 
-/// Shows `cursor` over this area the standard AppKit way (a cursor-update tracking area), so
-/// SwiftUI doesn't reset it to the arrow on every mouse move. Clicks pass straight through.
-struct CursorArea: NSViewRepresentable {
-    let cursor: NSCursor
-    final class V: NSView {
-        var cursor: NSCursor = .arrow
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            trackingAreas.forEach(removeTrackingArea)
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                           owner: self))
+/// Where the thumbnails are (window coordinates, top-left origin), so the notch window can show
+/// the magnifier over a picture and the arrow over its ×, decided fresh on every mouse move.
+enum ThumbCursor {
+    private static var tiles: [UUID: CGRect] = [:]
+    static func set(_ id: UUID, _ r: CGRect) { tiles[id] = r }
+    static func remove(_ id: UUID) { tiles[id] = nil }
+
+    /// The cursor for this point, or nil when it isn't over a thumbnail.
+    static func cursor(at p: CGPoint) -> NSCursor? {
+        for r in tiles.values {
+            let x = CGRect(x: r.maxX - 11, y: r.minY - 5, width: 16, height: 16).insetBy(dx: -2, dy: -2)  // the ×
+            if x.contains(p) { return .arrow }
+            if r.contains(p) { return .zoomIn }
         }
-        override func cursorUpdate(with e: NSEvent) { cursor.set() }
-        override func mouseEntered(with e: NSEvent) { cursor.set() }
-        override func mouseExited(with e: NSEvent) { NSCursor.arrow.set() }
-        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        return nil
     }
-    func makeNSView(context: Context) -> V { let v = V(); v.cursor = cursor; return v }
-    func updateNSView(_ v: V, context: Context) { v.cursor = cursor }
 }
+
+
 
 /// Pictures you sent, shown small in your message.
 struct SentImages: View {
