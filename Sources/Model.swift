@@ -196,6 +196,10 @@ final class RunStore: ObservableObject {
     @Published var pulseWhileRunning = UserDefaults.standard.bool(forKey: "pulseWhileRunning") {
         didSet { UserDefaults.standard.set(pulseWhileRunning, forKey: "pulseWhileRunning") }
     }
+    /// Hold ⌥ and drag anywhere to copy a screenshot to the clipboard.
+    @Published var optionDragShots = UserDefaults.standard.object(forKey: "optionDragShots") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(optionDragShots, forKey: "optionDragShots") }
+    }
     /// Called when something deserves the user's attention (notch alert).
     var onAlert: ((Run, AlertKind) -> Void)?
     /// Whether the quick-chat panel is open (quick chats count as seen while it is).

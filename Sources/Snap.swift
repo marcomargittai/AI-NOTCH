@@ -4,6 +4,9 @@
 // on it: the screen dims, the area you're framing stays bright, and when you let go that
 // area is captured (with the screenshot sound) and flies into the chat box.
 // A plain click still closes the notch, and scrolling passes through to the app underneath.
+//
+// Anywhere, any time: hold ⌥ by itself for a moment and the same layer arms itself (the cursor
+// turns into a crosshair). Drag to frame something and it goes straight to the clipboard.
 
 import AppKit
 import ScreenCaptureKit
@@ -19,8 +22,66 @@ final class SnapController {
     private(set) var isSelecting = false
     private var generation = 0          // bumps on close, so a capture still in flight is dropped
 
+    /// off; under the open notch (shots go into the chat); or armed by holding ⌥ (shots go to the clipboard)
+    private enum Mode { case off, notch, clipboard }
+    private var mode: Mode = .off
+    private var optionTimer: Timer?
+    private var optionDownAt: CFTimeInterval?
+
+    /// Starts watching for "⌥ held by itself" (reads modifier state, no key logging).
+    func startOptionWatch() {
+        guard optionTimer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.optionTick() }
+        t.tolerance = 0.01
+        RunLoop.main.add(t, forMode: .common)
+        optionTimer = t
+    }
+
+    private func optionTick() {
+        guard mode != .notch else { optionDownAt = nil; return }
+        guard RunStore.shared.optionDragShots || mode == .clipboard else { optionDownAt = nil; return }
+        let mods = NSEvent.modifierFlags.intersection([.command, .option, .control, .shift, .function])
+        let now = CACurrentMediaTime()
+        if mode == .clipboard {
+            if isSelecting || window?.snapView.isAnimating == true { return }
+            if mods != [.option] { disarm() }
+            return
+        }
+        guard mods == [.option], NSEvent.pressedMouseButtons == 0 else { optionDownAt = nil; return }
+        guard let since = optionDownAt else { optionDownAt = now; return }
+        // typing ⌥-characters (é, ©, …) is not a screenshot
+        if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < now - since {
+            optionDownAt = now; return
+        }
+        if now - since >= 0.18 { arm() }
+    }
+
+    private func arm() {
+        let m = NSEvent.mouseLocation
+        guard let s = NSScreen.screens.first(where: { NSMouseInRect(m, $0.frame, false) }) ?? NSScreen.main else { return }
+        mode = .clipboard
+        screen = s
+        let w = window ?? makeWindow()
+        w.setFrame(s.frame, display: false)
+        w.contentView?.needsLayout = true
+        w.ignoresMouseEvents = false
+        w.snapView.reset()
+        w.orderFrontRegardless()
+        NSCursor.crosshair.set()
+        dlog("⌥ held → screenshot layer armed")
+    }
+
+    private func disarm() {
+        guard mode == .clipboard else { return }
+        mode = .off
+        optionDownAt = nil
+        window?.orderOut(nil)
+        NSCursor.arrow.set()
+    }
+
     /// Called when the notch opens.
     func activate(on screen: NSScreen) {
+        mode = .notch
         self.screen = screen
         let w = window ?? makeWindow()
         // the menu bar strip stays usable: menus and status icons keep working while open
@@ -40,6 +101,8 @@ final class SnapController {
 
     /// Called when the notch closes.
     func deactivate() {
+        guard mode == .notch else { return }
+        mode = .off
         generation += 1
         restoreWork?.cancel()
         if let m = scrollMonitor { NSEvent.removeMonitor(m); scrollMonitor = nil }
@@ -93,7 +156,7 @@ final class SnapController {
         guard let w = window, w.ignoresMouseEvents else { return }
         restoreWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let w = self.window, w.isVisible, NotchController.shared.isExpanded else { return }
+            guard let self, let w = self.window, w.isVisible, self.mode != .off else { return }
             w.ignoresMouseEvents = false
         }
         restoreWork = work
@@ -107,7 +170,7 @@ final class SnapController {
     }
 
     fileprivate func clicked() {
-        NotchController.shared.collapse()
+        if mode == .clipboard { disarm() } else { NotchController.shared.collapse() }
     }
 
     /// `rect` is in global screen coordinates (bottom-left origin).
@@ -115,6 +178,8 @@ final class SnapController {
         isSelecting = false
         selectionMoved(nil)
         guard let screen, rect.width >= 6, rect.height >= 6 else { window?.snapView.cancelSelection(); return }
+
+        if mode == .clipboard { captureToClipboard(rect, on: screen); return }
 
         guard CGPreflightScreenCaptureAccess() else {
             window?.snapView.cancelSelection()
@@ -142,6 +207,32 @@ final class SnapController {
                 guard gen == self.generation else { return }
                 self.window?.snapView.cancelSelection()
                 QuickChat.shared.notice = "Couldn't take the screenshot: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// ⌥-drag: the shot goes to the clipboard (flash, sound, a little shrink in place), nothing else.
+    private func captureToClipboard(_ rect: NSRect, on screen: NSScreen) {
+        guard CGPreflightScreenCaptureAccess() else {
+            window?.snapView.cancelSelection()
+            CGRequestScreenCaptureAccess()
+            disarm()
+            return
+        }
+        Task { @MainActor in
+            do {
+                let image = try await Self.capture(rect, on: screen)
+                Self.playShutter()
+                Self.copyToClipboard(image)
+                self.window?.snapView.flyAway(image: image, from: rect, to: NSPoint(x: rect.midX, y: rect.midY)) {
+                } done: { [weak self] in
+                    guard let self, self.mode == .clipboard else { return }
+                    if NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]) != [.option] { self.disarm() }
+                    else { self.window?.snapView.reset() }      // still holding ⌥: ready for another
+                }
+            } catch {
+                self.window?.snapView.cancelSelection()
+                self.disarm()
             }
         }
     }

@@ -607,6 +607,7 @@ final class NotchController {
     }
 
     private var inBarSince: CFTimeInterval?
+    private var pushBoost: CGFloat = 0
 
     private func pushAgainstTop(_ e: NSEvent) {
         guard let g = model.geo else { return }
@@ -621,26 +622,23 @@ final class NotchController {
             inBarSince = nil
         }
         guard state == .hidden || state == .compact else { pushes.removeAll(); return }
-        guard let since = inBarSince, now0 - since >= Push.settle else { pushes.removeAll(); return }
+        guard let since = inBarSince, now0 - since >= Push.settle else { pushes.removeAll(); pushBoost = 0; return }
         guard m.y >= g.screen.maxY - 2, abs(m.x - g.notch.midX) < g.notch.width / 2 + Push.reachSide else {
-            pushes.removeAll(); return
+            pushes.removeAll(); pushBoost = 0; return
         }
         let up = -e.deltaY                                  // deltaY is positive when moving down
-        if up <= 0 { if up < -1 { pushes.removeAll() }; return }
+        if up <= 0 { if up < -1 { pushes.removeAll(); pushBoost = 0 }; return }
         let now = CACurrentMediaTime()
         pushes.append((now, up))
         pushes.removeAll { now - $0.t > Push.window }
         let total = pushes.reduce(0) { $0 + $1.dy }
 
-        // feel it build: the droplet sinks a little as you push
-        if dropActive || total > 8 {
-            withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.7)) {
-                model.dropDepth = min(NotchShape.dropRoom - 1, max(model.dropDepth, 3 + 14 * min(1, total / Push.needed)))
-            }
-        }
+        // feel it build: the droplet sinks a little as you push (applied in mouseMoved, which
+        // owns the droplet; two writers fighting over it made it flicker)
+        pushBoost = min(1, total / Push.needed)
         if total >= Push.needed, now - lastPushOpen > 1, now - lastCollapse > 0.4 {
             lastPushOpen = now
-            pushes.removeAll()
+            pushes.removeAll(); pushBoost = 0
             dlog("pushed up against the top → open")
             expand()
             openedByPush = true
@@ -690,7 +688,7 @@ final class NotchController {
         var t = max(0, min(1, v * h))
         t = t * t * (3 - 2 * t)                                          // smoothstep
 
-        let depth = 3 + 10 * t                         // visible, deeper as you come close
+        let depth = min(NotchShape.dropRoom - 1, 3 + 10 * t + 6 * pushBoost)   // deeper as you come close / push
         let width = 180 + 130 * t                      // a broad belly centred under the cursor
         // under the notch it follows you exactly; beside it, it reaches out toward you
         let x = min(max(m.x, body.minX - NotchShape.sideReach), body.maxX + NotchShape.sideReach) - body.minX
@@ -1074,7 +1072,7 @@ final class NotchController {
                 model.contentShown = true
             }
             morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
-                  animation: anim, animateContent: true, completion: completion)
+                  animation: anim, completion: completion)
             ensureContentVisible()
             return
         }
@@ -1700,6 +1698,7 @@ struct SettingsMenu: View {
             .pickerStyle(.inline)
             Divider()
             Toggle("Sound", isOn: $store.soundEnabled)
+            Toggle("Hold ⌥ and Drag to Copy a Screenshot", isOn: $store.optionDragShots)
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isOn }))
             Divider()
             Text("Open with ⌥Space · ⌃Tab switches chats")
@@ -1900,7 +1899,18 @@ struct ConversationView: View {
         }
     }
 
+    private static let mdCache = NSCache<NSString, MDBox>()
+    final class MDBox { let v: AttributedString; init(_ v: AttributedString) { self.v = v } }
+
+    /// Parsed once per text: parsing on every frame of an animation made the big chat stutter.
     static func markdown(_ s: String) -> AttributedString {
+        if let hit = mdCache.object(forKey: s as NSString) { return hit.v }
+        let v = parseMarkdown(s)
+        mdCache.setObject(MDBox(v), forKey: s as NSString)
+        return v
+    }
+
+    private static func parseMarkdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(s)
     }
@@ -2287,6 +2297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotchController.shared.toggle()
         }
         BackgroundCursor.enable()
+        SnapController.shared.startOptionWatch()
         // keep the installed hook script in step with the app's bundled copy
         if HookInstaller.isInstalled, let bundled = Bundle.main.url(forResource: "hook", withExtension: "sh"),
            let a = try? Data(contentsOf: bundled), let b = try? Data(contentsOf: HookInstaller.hookURL), a != b {
