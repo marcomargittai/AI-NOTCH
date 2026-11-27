@@ -233,31 +233,32 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // Safety net under SwiftUI: right after the notch swaps its content (every open and close),
-    // SwiftUI can miss a click until the mouse moves. Each click is noted here, and if it didn't
-    // open, close or jump anywhere, the controller decides from the click position itself.
-    private var downAt: NSPoint?
-    private var downActions = 0
-
+    // SwiftUI can swallow a click without acting on it, and it eats the mouse-up too. So each
+    // click is noted on mouse-down; once the button is released, if nothing opened, closed or
+    // jumped, the controller decides from the click position itself.
     override func mouseDown(with e: NSEvent) {
-        downAt = e.locationInWindow
-        downActions = NotchController.shared.actions
+        let down = e.locationInWindow
+        let screenDown = NSEvent.mouseLocation
+        let before = NotchController.shared.actions
         dlog("click reached the notch window")
         super.mouseDown(with: e)
+        let point = convert(down, from: nil)
+        let topLeft = isFlipped ? point : NSPoint(x: point.x, y: bounds.height - point.y)
+        Self.whenReleased(started: CACurrentMediaTime()) {
+            let now = NSEvent.mouseLocation
+            guard hypot(now.x - screenDown.x, now.y - screenDown.y) < 6 else { return }   // a drag
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard NotchController.shared.actions == before else { dlog("…handled by SwiftUI"); return }
+                NotchController.shared.missedClick(at: topLeft)
+            }
+        }
     }
 
-    override func mouseUp(with e: NSEvent) {
-        super.mouseUp(with: e)
-        guard let d = downAt else { return }
-        downAt = nil
-        let up = e.locationInWindow
-        guard hypot(up.x - d.x, up.y - d.y) < 5 else { return }       // a drag, not a click
-        let before = downActions
-        let point = convert(up, from: nil)                              // flipped? hosting views are
-        let topLeft = isFlipped ? point : NSPoint(x: point.x, y: bounds.height - point.y)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            guard NotchController.shared.actions == before else { dlog("…handled by SwiftUI"); return }
-            NotchController.shared.missedClick(at: topLeft)
-        }
+    /// Calls `done` once the mouse button is up (checked every 30 ms, gives up after 1.5 s).
+    private static func whenReleased(started: CFTimeInterval, _ done: @escaping () -> Void) {
+        if NSEvent.pressedMouseButtons & 1 == 0 { done(); return }
+        guard CACurrentMediaTime() - started < 1.5 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { whenReleased(started: started, done) }
     }
 }
 
