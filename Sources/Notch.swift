@@ -658,6 +658,12 @@ final class NotchController {
         }
     }
 
+    /// The screen the notch is on.
+    var screen: NSScreen? {
+        guard let g = model.geo else { return nil }
+        return NSScreen.screens.first(where: { $0.frame == g.screen })
+    }
+
     /// Where a new screenshot lands: the left end of the chat box (global coordinates).
     func composerDropPoint() -> NSPoint? {
         guard isExpanded, shapeGlobal.width > 0 else { return nil }
@@ -1008,6 +1014,7 @@ final class NotchController {
             self?.collapse()
         }) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
+            if PreviewController.shared.isOpen { return e }                            // the viewer handles its keys
             if e.keyCode == 53 {                                                        // Esc
                 if SnapController.shared.isSelecting { SnapController.shared.cancel() } else { self?.collapse() }
                 return nil
@@ -1874,9 +1881,13 @@ struct AttachmentThumb: View {
             }
             .scaleEffect(hover ? 1.03 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hover)
-            .onHover { hover = $0 }
-            .onTapGesture { NSWorkspace.shared.open(attachment.url) }
-            .help("Screenshot · click to view")
+            .onHover { h in
+                hover = h
+                (h ? NSCursor.zoomIn : NSCursor.arrow).set()
+            }
+            .onContinuousHover { phase in if case .active = phase { NSCursor.zoomIn.set() } }
+            .onTapGesture { PreviewController.shared.show(attachment) }
+            .help("Click to view and draw on it")
     }
 }
 

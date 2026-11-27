@@ -1,0 +1,441 @@
+// Claude Runs — look at a screenshot big, and draw on it.
+//
+// Click a thumbnail in the chat box: the screen dims and the picture opens in the middle,
+// with a close button and a pencil beside it. The pencil brings up a small drawing bar
+// (pen, box, text, colour, line width, Save, ✕), the same idea as in the Claude app.
+// Save burns the drawing into the picture that goes to Claude.
+
+import SwiftUI
+import AppKit
+
+// MARK: - Window
+
+final class PreviewController {
+    static let shared = PreviewController()
+    private var window: PreviewWindow?
+    private(set) var isOpen = false
+
+    func show(_ a: Attachment) {
+        guard let img = NSImage(contentsOf: a.url) else { NSWorkspace.shared.open(a.url); return }
+        let screen = NotchController.shared.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        let w = window ?? makeWindow()
+        w.setFrame(screen.frame, display: false)
+        let model = PreviewModel(attachment: a, image: img)
+        w.contentView = FirstClickHostingView(rootView: PreviewView(model: model).environment(\.colorScheme, .dark))
+        isOpen = true
+        w.orderFrontRegardless()
+        w.makeKey()
+    }
+
+    func close() {
+        guard isOpen, let w = window else { return }
+        isOpen = false
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = 0.16
+            w.animator().alphaValue = 0
+        }, completionHandler: {
+            w.orderOut(nil)
+            w.alphaValue = 1
+            w.contentView = nil
+            NotchController.shared.focusComposer()
+        })
+    }
+
+    private func makeWindow() -> PreviewWindow {
+        let w = PreviewWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        w.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)    // above the notch
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.hidesOnDeactivate = false
+        w.isReleasedWhenClosed = false
+        window = w
+        return w
+    }
+}
+
+final class PreviewWindow: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+// MARK: - Model
+
+enum DrawTool { case pen, box, text }
+
+struct Mark: Identifiable {
+    enum Kind { case pen([CGPoint]), box(CGPoint, CGPoint), text(CGPoint, String) }
+    let id = UUID()
+    var kind: Kind
+    var color: Color
+    var width: CGFloat          // as a share of the picture's width, so it scales on save
+}
+
+final class PreviewModel: ObservableObject {
+    let attachment: Attachment
+    @Published var image: NSImage
+    @Published var editing = false
+    @Published var tool: DrawTool = .pen
+    @Published var color: Color = PreviewModel.palette[0]
+    @Published var weight = 1                // 0 thin, 1 medium, 2 thick
+    @Published var marks: [Mark] = []
+    @Published var live: Mark?
+    @Published var typing: (at: CGPoint, text: String)?
+    @Published var appeared = false
+    var current: Attachment
+
+    static let palette: [Color] = [
+        Color(red: 0.85, green: 0.47, blue: 0.34),   // Claude's warm orange
+        Color(red: 1.0, green: 0.27, blue: 0.27),
+        Color(red: 1.0, green: 0.8, blue: 0.2),
+        Color(red: 0.2, green: 0.78, blue: 0.35),
+        Color(red: 0.25, green: 0.55, blue: 1.0),
+        .white, .black,
+    ]
+    static let weights: [CGFloat] = [0.003, 0.006, 0.012]
+
+    init(attachment: Attachment, image: NSImage) {
+        self.attachment = attachment
+        self.current = attachment
+        self.image = image
+    }
+
+    var pixelSize: CGSize {
+        if let r = image.representations.first, r.pixelsWide > 0 { return CGSize(width: r.pixelsWide, height: r.pixelsHigh) }
+        return image.size
+    }
+}
+
+// MARK: - View
+
+struct PreviewView: View {
+    @ObservedObject var model: PreviewModel
+    @FocusState private var textFocus: Bool
+
+    var body: some View {
+        GeometryReader { box in
+            let fit = fitted(in: box.size)
+            ZStack {
+                Color.black.opacity(model.appeared ? 0.62 : 0)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if !model.editing { PreviewController.shared.close() } }
+
+                VStack(spacing: 16) {
+                    ZStack(alignment: .topLeading) {
+                        Image(nsImage: model.image)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: fit.width, height: fit.height)
+                        MarksCanvas(marks: model.marks + (model.live.map { [$0] } ?? []), size: fit)
+                            .frame(width: fit.width, height: fit.height)
+                            .allowsHitTesting(false)
+                        if model.editing { drawingLayer(fit) }
+                        if let t = model.typing { textField(t, fit) }
+                    }
+                    .frame(width: fit.width, height: fit.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
+                    .overlay(alignment: .topTrailing) { sideButtons.offset(x: 52) }
+
+                    if model.editing { toolbar.transition(.move(edge: .bottom).combined(with: .opacity)) }
+                }
+                .scaleEffect(model.appeared ? 1 : 0.94)
+                .opacity(model.appeared ? 1 : 0)
+            }
+            .frame(width: box.size.width, height: box.size.height)
+        }
+        .ignoresSafeArea()
+        .onAppear { withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { model.appeared = true } }
+        .onExitCommand { escape() }
+        .background(KeyCatcher(onEscape: escape, onUndo: undo))
+    }
+
+    /// Fit the picture into about 80% of the screen, never larger than its real size.
+    private func fitted(in s: CGSize) -> CGSize {
+        let p = model.pixelSize
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let natural = CGSize(width: p.width / scale, height: p.height / scale)
+        let maxW = s.width * 0.78, maxH = s.height * (model.editing ? 0.7 : 0.76)
+        // fill the space, but don't blow small shots up more than 1.6×
+        let f = min(maxW / max(natural.width, 1), maxH / max(natural.height, 1), 1.6)
+        return CGSize(width: natural.width * f, height: natural.height * f)
+    }
+
+    // MARK: side buttons (close, draw)
+
+    private var sideButtons: some View {
+        VStack(spacing: 10) {
+            round("xmark", help: "Close") { PreviewController.shared.close() }
+            if !model.editing {
+                round("pencil", help: "Draw on it") {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { model.editing = true }
+                }
+            }
+        }
+    }
+
+    private func round(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color(white: 0.16)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    // MARK: drawing
+
+    private func drawingLayer(_ fit: CGSize) -> some View {
+        Color.black.opacity(0.001)
+            .frame(width: fit.width, height: fit.height)
+            .contentShape(Rectangle())
+            .onHover { inside in (inside ? (model.tool == .text ? NSCursor.iBeam : NSCursor.crosshair) : NSCursor.arrow).set() }
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { g in drag(g, fit) }
+                .onEnded { g in dragEnded(g, fit) })
+    }
+
+    private func norm(_ p: CGPoint, _ fit: CGSize) -> CGPoint {
+        CGPoint(x: min(max(p.x / fit.width, 0), 1), y: min(max(p.y / fit.height, 0), 1))
+    }
+
+    private var strokeWidth: CGFloat { PreviewModel.weights[model.weight] }
+
+    private func drag(_ g: DragGesture.Value, _ fit: CGSize) {
+        let p = norm(g.location, fit)
+        switch model.tool {
+        case .pen:
+            if case .pen(var pts)? = model.live?.kind { pts.append(p); model.live?.kind = .pen(pts) }
+            else { commitText(); model.live = Mark(kind: .pen([norm(g.startLocation, fit), p]), color: model.color, width: strokeWidth) }
+        case .box:
+            if model.live == nil { commitText() }
+            model.live = Mark(kind: .box(norm(g.startLocation, fit), p), color: model.color, width: strokeWidth)
+        case .text: break
+        }
+    }
+
+    private func dragEnded(_ g: DragGesture.Value, _ fit: CGSize) {
+        switch model.tool {
+        case .pen, .box:
+            if let m = model.live { model.marks.append(m) }
+            model.live = nil
+        case .text:
+            commitText()
+            model.typing = (norm(g.location, fit), "")
+            DispatchQueue.main.async { textFocus = true }
+        }
+    }
+
+    private func textField(_ t: (at: CGPoint, text: String), _ fit: CGSize) -> some View {
+        TextField("Type…", text: Binding(get: { model.typing?.text ?? "" }, set: { model.typing?.text = $0 }))
+            .textFieldStyle(.plain)
+            .font(.system(size: textSize(fit), weight: .semibold))
+            .foregroundStyle(model.color)
+            .frame(width: max(120, fit.width - t.at.x * fit.width - 8), alignment: .leading)
+            .focused($textFocus)
+            .onSubmit { commitText() }
+            .offset(x: t.at.x * fit.width, y: t.at.y * fit.height - textSize(fit) * 0.6)
+    }
+
+    private func textSize(_ fit: CGSize) -> CGFloat { max(12, fit.width * (0.018 + strokeWidth * 1.5)) }
+
+    private func commitText() {
+        guard let t = model.typing else { return }
+        model.typing = nil
+        let s = t.text.trimmingCharacters(in: .whitespaces)
+        if !s.isEmpty { model.marks.append(Mark(kind: .text(t.at, s), color: model.color, width: strokeWidth)) }
+    }
+
+    // MARK: toolbar
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            toolButton(.pen, "pencil", "Pen")
+            toolButton(.box, "square", "Box")
+            toolButton(.text, "textformat", "Text")
+            Menu {
+                ForEach(Array(PreviewModel.palette.enumerated()), id: \.offset) { _, c in
+                    Button { model.color = c } label: { Label(" ", systemImage: "circle.fill").foregroundStyle(c) }
+                }
+            } label: {
+                Circle().fill(model.color).frame(width: 20, height: 20)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
+                    .frame(width: 34, height: 34)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Colour")
+            Button { model.weight = (model.weight + 1) % 3 } label: {
+                Capsule().fill(Color.white.opacity(0.9))
+                    .frame(width: 20, height: [2.0, 4.0, 7.0][model.weight])
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain).help("Line width")
+            Button("Save") { save() }
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(model.marks.isEmpty ? .white.opacity(0.35) : .white)
+                .padding(.horizontal, 14).frame(height: 34)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(model.marks.isEmpty ? 0.06 : 0.14)))
+                .disabled(model.marks.isEmpty && model.typing == nil)
+            Button { discard() } label: {
+                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain).help("Discard drawing")
+        }
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(white: 0.13)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.4), radius: 16, y: 6)
+    }
+
+    private func toolButton(_ t: DrawTool, _ symbol: String, _ help: String) -> some View {
+        Button { commitText(); model.tool = t } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(model.tool == t ? Color(red: 0.45, green: 0.65, blue: 1) : .white.opacity(0.85))
+                .frame(width: 34, height: 34)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(model.tool == t ? Color(red: 0.3, green: 0.45, blue: 0.9).opacity(0.22) : .clear))
+        }
+        .buttonStyle(.plain).help(help)
+    }
+
+    // MARK: actions
+
+    private func escape() {
+        if model.typing != nil { model.typing = nil; return }
+        if model.editing { discard() } else { PreviewController.shared.close() }
+    }
+
+    private func undo() {
+        guard model.editing else { return }
+        if model.typing != nil { model.typing = nil } else if !model.marks.isEmpty { model.marks.removeLast() }
+    }
+
+    private func discard() {
+        model.typing = nil
+        model.live = nil
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            model.marks = []
+            model.editing = false
+        }
+    }
+
+    /// Draws the marks into the picture at full resolution and puts it back in the chat box.
+    private func save() {
+        commitText()
+        guard !model.marks.isEmpty else { discard(); return }
+        let px = model.pixelSize
+        let r = ImageRenderer(content:
+            ZStack(alignment: .topLeading) {
+                Image(nsImage: model.image).resizable().frame(width: px.width, height: px.height)
+                MarksCanvas(marks: model.marks, size: px).frame(width: px.width, height: px.height)
+            }
+            .frame(width: px.width, height: px.height)
+            .environment(\.colorScheme, .dark))
+        r.scale = 1
+        guard let cg = r.cgImage,
+              let a = QuickChat.shared.replaceAttachment(model.current, with: cg),
+              let img = NSImage(contentsOf: a.url) else { return }
+        model.current = a
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            model.image = img
+            model.marks = []
+            model.editing = false
+        }
+    }
+}
+
+/// The drawing itself, in coordinates relative to the picture (0…1), so it looks the same
+/// on screen and in the saved full-size picture.
+struct MarksCanvas: View {
+    let marks: [Mark]
+    let size: CGSize
+
+    var body: some View {
+        Canvas { ctx, _ in
+            for m in marks {
+                let lw = max(1, m.width * size.width)
+                func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * size.width, y: p.y * size.height) }
+                switch m.kind {
+                case .pen(let pts):
+                    guard let f = pts.first else { continue }
+                    var path = Path()
+                    path.move(to: pt(f))
+                    if pts.count == 1 { path.addLine(to: pt(f)) }
+                    // smooth: curve through the midpoints
+                    for i in 1..<max(1, pts.count) {
+                        let a = pt(pts[i - 1]), b = pt(pts[i])
+                        path.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
+                    }
+                    if let l = pts.last { path.addLine(to: pt(l)) }
+                    ctx.stroke(path, with: .color(m.color), style: StrokeStyle(lineWidth: lw, lineCap: .round, lineJoin: .round))
+                case .box(let a, let b):
+                    let r = CGRect(x: min(a.x, b.x) * size.width, y: min(a.y, b.y) * size.height,
+                                   width: abs(a.x - b.x) * size.width, height: abs(a.y - b.y) * size.height)
+                    ctx.stroke(Path(roundedRect: r, cornerRadius: lw * 1.2), with: .color(m.color),
+                               style: StrokeStyle(lineWidth: lw, lineJoin: .round))
+                case .text(let p, let s):
+                    let fs = max(12, size.width * (0.018 + m.width * 1.5))
+                    let t = Text(s).font(.system(size: fs, weight: .semibold)).foregroundColor(m.color)
+                    ctx.draw(t, at: CGPoint(x: p.x * size.width, y: p.y * size.height), anchor: .leading)
+                }
+            }
+        }
+    }
+}
+
+/// Esc and ⌘Z while the viewer is in front.
+private struct KeyCatcher: NSViewRepresentable {
+    var onEscape: () -> Void
+    var onUndo: () -> Void
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            guard PreviewController.shared.isOpen else { return e }
+            if e.keyCode == 53 { onEscape(); return nil }
+            if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "z" { onUndo(); return nil }
+            return e
+        }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {}
+    static func dismantleNSView(_ v: NSView, coordinator: Coordinator) {
+        if let m = coordinator.monitor { NSEvent.removeMonitor(m) }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var monitor: Any? }
+}
+
+// MARK: - Zoom cursor
+
+extension NSCursor {
+    /// A magnifier with a plus, for "click to view bigger".
+    static let zoomIn: NSCursor = {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+            .applying(.init(paletteColors: [.black]))
+        guard let sym = NSImage(systemSymbolName: "plus.magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg) else { return .pointingHand }
+        let size = NSSize(width: sym.size.width + 4, height: sym.size.height + 4)
+        let img = NSImage(size: size, flipped: false) { r in
+            // white halo so it reads on any background
+            if let white = NSImage(systemSymbolName: "plus.magnifyingglass", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 17, weight: .heavy)
+                    .applying(.init(paletteColors: [.white]))) {
+                for dx in [-1.0, 1.0] { for dy in [-1.0, 1.0] {
+                    white.draw(in: NSRect(x: 2 + dx, y: 2 + dy, width: sym.size.width, height: sym.size.height))
+                } }
+            }
+            sym.draw(in: NSRect(x: 2, y: 2, width: sym.size.width, height: sym.size.height))
+            return true
+        }
+        return NSCursor(image: img, hotSpot: NSPoint(x: size.width * 0.42, y: size.height * 0.42))
+    }()
+}

@@ -177,6 +177,23 @@ final class QuickChat: ObservableObject {
     /// (about 1600 px on the long side), which also keeps the message small.
     @discardableResult
     func attach(_ image: CGImage) -> Attachment? {
+        guard let a = Self.makeAttachment(image) else { return nil }
+        pruneShots()
+        attachments.append(a)
+        notice = nil
+        return a
+    }
+
+    /// After drawing on a picture: the edited version takes its place in the chat box.
+    func replaceAttachment(_ old: Attachment, with image: CGImage) -> Attachment? {
+        guard let i = attachments.firstIndex(where: { $0.id == old.id }),
+              let a = Self.makeAttachment(image) else { return nil }
+        attachments[i] = a
+        try? FileManager.default.removeItem(at: old.url)
+        return a
+    }
+
+    private static func makeAttachment(_ image: CGImage) -> Attachment? {
         let longest = CGFloat(max(image.width, image.height))
         let scale = min(1, 1600 / max(longest, 1))
         let w = Int((CGFloat(image.width) * scale).rounded()), h = Int((CGFloat(image.height) * scale).rounded())
@@ -196,14 +213,9 @@ final class QuickChat: ObservableObject {
         }
         guard let data else { return nil }
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let url = Self.shotsDir.appendingPathComponent("shot-\(stamp).\(ext)")
+        let url = Self.shotsDir.appendingPathComponent("shot-\(stamp)-\(UUID().uuidString.prefix(4)).\(ext)")
         do { try data.write(to: url) } catch { return nil }
-        pruneShots()
-        let a = Attachment(url: url, thumb: Self.thumbnail(img),
-                           pixelSize: CGSize(width: w, height: h))
-        attachments.append(a)
-        notice = nil
-        return a
+        return Attachment(url: url, thumb: Self.thumbnail(img), pixelSize: CGSize(width: w, height: h))
     }
 
     /// A small copy for the chat box and sent messages (the full picture stays on disk).
