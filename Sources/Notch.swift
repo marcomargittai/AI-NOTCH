@@ -140,7 +140,7 @@ struct AlertInfo: Equatable {
     static func == (a: AlertInfo, b: AlertInfo) -> Bool { a.run.id == b.run.id && a.kind == b.kind }
 }
 
-enum NotchMode: Equatable { case hidden, compact, alert(AlertInfo), expanded }
+enum NotchMode: Equatable { case hidden, compact, alert(AlertInfo), expanded, full }
 
 final class NotchModel: ObservableObject {
     @Published var mode: NotchMode = .hidden
@@ -196,7 +196,7 @@ final class NotchController {
     private var alertWork: DispatchWorkItem?
     private var hoveringAlert = false
 
-    var isExpanded: Bool { state == .expanded }
+    var isExpanded: Bool { state == .expanded || state == .full }
 
     // sizes
     private let panelWidth: CGFloat = 480
@@ -292,6 +292,36 @@ final class NotchController {
 
     private func maxPanelHeight(_ g: NotchGeometry) -> CGFloat { min(640, g.screen.height * 0.8) }
 
+    /// The full chat: big, centred under the notch.
+    private func fullRect(_ g: NotchGeometry) -> NSRect {
+        let w = min(860, g.screen.width - 120)
+        let h = min(g.screen.height * 0.8, 800)
+        return clamp(NSRect(x: g.notch.midX - w / 2, y: g.notch.maxY - h, width: w, height: h), g)
+    }
+
+    private func fullCanvas(_ g: NotchGeometry) -> NSRect {
+        let r = fullRect(g)
+        return clamp(NSRect(x: r.minX - 55, y: r.minY - 40, width: r.width + 110, height: r.height + 40), g)
+    }
+
+    /// Pull the open panel far enough and it drops open into the full chat.
+    func openFull() {
+        guard let g = NotchGeometry.current() else { return }
+        model.geo = g
+        if !isExpanded { installDismissMonitors() }
+        chat.applyDefaultTarget(store.latestRun)
+        go(.full, to: fullRect(g), finalCanvas: fullCanvas(g), bottom: 26, ear: 14, earY: stripEarY(g))
+        panel?.makeKey()
+        model.focusToken += 1
+    }
+
+    /// From the full chat back to the regular panel.
+    func backToPanel() {
+        guard state == .full, let g = NotchGeometry.current() else { return }
+        go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
+        model.focusToken += 1
+    }
+
     /// The window while expanded: the panel plus room below it to catch "click outside".
     private func bigCanvas(_ g: NotchGeometry) -> NSRect {
         let w = expandedWidth(g) + 110   // room to be dragged sideways
@@ -317,7 +347,7 @@ final class NotchController {
         guard let g = NotchGeometry.current() else { return }
         if model.geo != g { model.geo = g }
         switch state {
-        case .expanded, .alert: return
+        case .expanded, .full, .alert: return
         case .hidden: if wantsCompact { goCompact(g) }
         case .compact:
             if !wantsCompact { goHidden(g) }
@@ -335,6 +365,7 @@ final class NotchController {
         case .compact: place(canvas: magnetCanvas(compactRect(g)), shape: compactRect(g), animated: false)
         case .alert: place(canvas: alertRect(g), shape: alertRect(g), animated: false)
         case .expanded: place(canvas: bigCanvas(g), shape: expandedRect(g), animated: false)
+        case .full: place(canvas: fullCanvas(g), shape: fullRect(g), animated: false)
         }
     }
 
@@ -429,7 +460,7 @@ final class NotchController {
         alertWork?.cancel()
         alertQueue.removeAll()
         model.geo = g
-        guard state != .expanded else { focusComposer(); return }
+        guard !isExpanded else { focusComposer(); return }
         chat.applyDefaultTarget(store.latestRun)
         model.stretch = 0
         model.dragX = 0
@@ -441,7 +472,7 @@ final class NotchController {
     }
 
     func collapse() {
-        guard state == .expanded, let g = NotchGeometry.current() else { return }
+        guard isExpanded, let g = NotchGeometry.current() else { return }
         removeDismissMonitors()
         panel?.resignKey()
         if wantsCompact { goCompact(g) } else { goHidden(g) }
@@ -473,8 +504,16 @@ final class NotchController {
     func dragChanged(_ d: CGSize) {
         let dy = d.height
         switch state {
+        case .full:
+            let v = dy < 0 ? dy * 0.9 : rubber(dy, limit: 18)
+            let x = (d.width < 0 ? -1 : 1) * rubber(abs(d.width), limit: 30)
+            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) {
+                model.stretch = v
+                model.dragX = x
+            }
         case .expanded:
-            let v = dy < 0 ? dy * 0.92 : rubber(dy, limit: 28)
+            // pulling down gives more room now: past ~70pt it drops open into the full chat
+            let v = dy < 0 ? dy * 0.92 : rubber(dy, limit: 80)
             let x = (d.width < 0 ? -1 : 1) * rubber(abs(d.width), limit: 36)
             withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) {
                 model.stretch = v
@@ -498,7 +537,34 @@ final class NotchController {
     func dragEnded(_ d: CGSize, predicted p: CGSize) {
         let dy = d.height, predicted = p.height
         switch state {
+        case .full:
+            if dy < -70 || predicted < -220 {
+                // carry the pulled-up size into the next shape, like water finding its level
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) {
+                    model.shape.size.height = max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
+                    model.stretch = 0
+                }
+                withAnimation(Motion.shrink) { model.dragX = 0 }
+                if dy < -320 || predicted < -700 { collapse() } else { backToPanel() }
+            } else {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.64)) {
+                    model.stretch = 0
+                    model.dragX = 0
+                }
+            }
+            return
         case .expanded:
+            if dy > 70 || predicted > 240 {
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) {
+                    model.shape.size.height += model.stretch
+                    model.stretch = 0
+                }
+                withAnimation(Motion.grow) { model.dragX = 0 }
+                openFull()
+                return
+            }
             if dy < -50 || predicted < -140 {
                 // let it go: keep the pulled-up size as the starting point and close from there
                 var t = Transaction(); t.disablesAnimations = true
@@ -530,7 +596,7 @@ final class NotchController {
     // MARK: alerts
 
     func showAlert(_ a: AlertInfo) {
-        guard state != .expanded else { return }          // the open panel already shows it
+        guard !isExpanded else { return }                  // the open panel already shows it
         if case .alert = state { alertQueue.append(a); return }
         presentAlert(a)
     }
@@ -829,6 +895,8 @@ struct NotchRootView: View {
                 AlertView(alert: a, geo: g)
             case .expanded:
                 PanelView(model: model, geo: g)
+            case .full:
+                FullChatView(model: model, geo: g)
             }
         }
     }

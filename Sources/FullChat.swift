@@ -1,0 +1,365 @@
+// Claude Runs — the full chat: pull the open panel further down and the notch drops open
+// into a large view with your recent chats on the left and the real conversation on the right.
+
+import SwiftUI
+import AppKit
+import Combine
+
+// MARK: - Transcript
+
+struct HistoryMessage: Identifiable, Equatable {
+    let id: Int
+    var fromUser: Bool
+    var text: String
+}
+
+/// Reads the conversation (your messages and Claude's replies, no tool noise) from a
+/// Claude Code transcript, and keeps it live while the file changes.
+final class TranscriptLoader: ObservableObject {
+    static let shared = TranscriptLoader()
+
+    @Published private(set) var messages: [HistoryMessage] = []
+    @Published private(set) var loading = false
+    private(set) var path: String?
+    private var mtime: Date?
+    private var timer: Timer?
+    private let queue = DispatchQueue(label: "claude-runs.transcript", qos: .userInitiated)
+
+    /// Follow this chat's transcript (nil = none).
+    func follow(_ run: Run?) {
+        let p = run.flatMap { Self.transcriptPath(for: $0) }
+        if p == path { return }
+        path = p
+        mtime = nil
+        messages = []
+        reload()
+    }
+
+    func start() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1.2, repeats: true) { [weak self] _ in self?.reload() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func reload() {
+        guard let p = path,
+              let m = (try? FileManager.default.attributesOfItem(atPath: p))?[.modificationDate] as? Date
+        else { return }
+        if m == mtime { return }
+        mtime = m
+        if messages.isEmpty { loading = true }
+        queue.async { [weak self] in
+            let msgs = Self.parse(path: p)
+            DispatchQueue.main.async {
+                guard let self, self.path == p else { return }
+                self.loading = false
+                if msgs != self.messages { self.messages = msgs }
+            }
+        }
+    }
+
+    static func transcriptPath(for r: Run) -> String? {
+        if !r.transcriptPath.isEmpty, FileManager.default.fileExists(atPath: r.transcriptPath) { return r.transcriptPath }
+        // fall back to looking it up by session id
+        let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+        for d in (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? [] {
+            let f = projects.appendingPathComponent(d).appendingPathComponent("\(r.id).jsonl").path
+            if FileManager.default.fileExists(atPath: f) { return f }
+        }
+        return nil
+    }
+
+    /// Keeps the last 120 messages. Skips system wrappers (`<…>`), tool calls/results,
+    /// thinking, meta and side-chain entries; merges back-to-back replies from Claude.
+    static func parse(path: String) -> [HistoryMessage] {
+        guard let data = FileManager.default.contents(atPath: path),
+              let text = String(data: data, encoding: .utf8) else { return [] }
+        var out: [HistoryMessage] = []
+        var n = 0
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            // cheap pre-filter: only user / assistant lines are worth decoding
+            guard line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\"") else { continue }
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let type = o["type"] as? String, type == "user" || type == "assistant",
+                  (o["isMeta"] as? Bool) != true, (o["isSidechain"] as? Bool) != true,
+                  let msg = o["message"] as? [String: Any] else { continue }
+
+            var parts: [String] = []
+            if let s = msg["content"] as? String {
+                parts = [s]
+            } else if let blocks = msg["content"] as? [[String: Any]] {
+                parts = blocks.compactMap { b in b["type"] as? String == "text" ? b["text"] as? String : nil }
+            }
+            let cleaned = parts
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("<") && !$0.hasPrefix("[Request interrupted") }
+            guard !cleaned.isEmpty else { continue }
+            let body = cleaned.joined(separator: "\n\n")
+            let fromUser = type == "user"
+
+            if let last = out.last, !last.fromUser, !fromUser {
+                out[out.count - 1].text += "\n\n" + body
+            } else {
+                n += 1
+                out.append(HistoryMessage(id: n, fromUser: fromUser, text: body))
+            }
+        }
+        return Array(out.suffix(120))
+    }
+}
+
+// MARK: - Full view
+
+struct FullChatView: View {
+    @ObservedObject var model: NotchModel
+    @ObservedObject var store = RunStore.shared
+    @ObservedObject var chat = QuickChat.shared
+    @ObservedObject var history = TranscriptLoader.shared
+    let geo: NotchGeometry
+    @State private var hooksInstalled = HookInstaller.isInstalled
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBand
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: 210)
+                Rectangle().fill(Color.white.opacity(0.07)).frame(width: 1)
+                    .padding(.vertical, 6)
+                conversation
+            }
+        }
+        .padding(.bottom, 14)
+        .onAppear { TranscriptLoader.shared.follow(chat.target); TranscriptLoader.shared.start() }
+        .onDisappear { TranscriptLoader.shared.stop() }
+        .onChange(of: chat.target?.id) { _, _ in TranscriptLoader.shared.follow(chat.target) }
+    }
+
+    /// Level with the notch: clicking here closes, the menu sits at the right.
+    private var topBand: some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { NotchController.shared.collapse() }
+                .notchDrag()
+            SettingsMenu(hooksInstalled: $hooksInstalled)
+                .padding(.trailing, 12)
+        }
+        .frame(height: geo.notch.height)
+    }
+
+    // MARK: sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.spring(duration: 0.25)) { chat.startNewChat() }
+                NotchController.shared.focusComposer()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "square.and.pencil").font(.system(size: 11.5, weight: .semibold))
+                    Text("New chat").font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Text("⌘N").font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.3))
+                }
+                .foregroundStyle(.white.opacity(isNewChat ? 0.95 : 0.65))
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.white.opacity(isNewChat ? 0.1 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Text("Chats")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.3))
+                .padding(.horizontal, 10).padding(.top, 6)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 2) {
+                    ForEach(store.recentChats) { r in SidebarRow(run: r) }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 4)
+    }
+
+    private var isNewChat: Bool { chat.target == nil }
+
+    // MARK: conversation
+
+    private var conversation: some View {
+        VStack(spacing: 10) {
+            header
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if history.loading && history.messages.isEmpty {
+                            HStack(spacing: 7) {
+                                SpinnerRing(size: 11)
+                                Text("Loading the conversation…").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.4))
+                            }
+                        }
+                        if chat.target == nil && !chat.hasConversation {
+                            emptyState
+                        }
+                        ForEach(chat.target == nil ? [] : history.messages) { m in
+                            MessageBubble(fromUser: m.fromUser, text: m.text)
+                        }
+                        ForEach(chat.items) { item in
+                            switch item.kind {
+                            case .user: MessageBubble(fromUser: true, text: item.text)
+                            case .assistant: MessageBubble(fromUser: false, text: item.text)
+                            case .note:
+                                Text(item.text).font(.system(size: 11)).foregroundStyle(.white.opacity(0.35))
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                            case .error:
+                                Text(item.text).font(.system(size: 12)).foregroundStyle(Color(nsColor: .systemRed).opacity(0.9))
+                            }
+                        }
+                        if let s = chat.status {
+                            HStack(spacing: 7) {
+                                SpinnerRing(size: 11)
+                                Text(s).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.5))
+                            }
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+                }
+                .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: history.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: chat.items) { _, _ in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: chat.status) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            }
+            Composer(model: model)
+                .padding(.horizontal, 14)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(chat.target?.headline ?? "New chat")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(chat.target.map { "\($0.project) · \($0.sourceLabel)" } ?? chat.folderName)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .lineLimit(1)
+            }
+            Spacer()
+            if let t = chat.target {
+                Button {
+                    NotchController.shared.collapse()
+                    RunStore.shared.open(t)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(t.isQuickChat ? "" : "Open in \(t.sourceLabel)")
+                        Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+            } else if chat.sessionId != nil && !chat.isRunning {
+                Button("Continue in Terminal") { chat.continueInTerminal() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "sparkle").font(.system(size: 22, weight: .light)).foregroundStyle(.white.opacity(0.25))
+            Text("Ask Claude anything about \(chat.folderName).")
+                .font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.4))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 60)
+    }
+}
+
+struct SidebarRow: View {
+    let run: Run
+    @ObservedObject var chat = QuickChat.shared
+    @State private var hover = false
+
+    private var selected: Bool { chat.target?.id == run.id }
+
+    var body: some View {
+        Button {
+            withAnimation(.spring(duration: 0.25)) { chat.select(run) }
+            RunStore.shared.markSeen(run)
+            NotchController.shared.focusComposer()
+        } label: {
+            HStack(spacing: 9) {
+                indicator.frame(width: 14, height: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(run.headline).font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(selected ? 1 : 0.85)).lineLimit(1)
+                    Text(run.project).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.38)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.white.opacity(selected ? 0.12 : (hover ? 0.06 : 0))))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+
+    @ViewBuilder private var indicator: some View {
+        switch run.state {
+        case .running: SpinnerRing(size: 11)
+        case .waiting: Image(systemName: "hand.raised.fill").font(.system(size: 10)).foregroundStyle(.pink)
+        case .finished where !run.seen: Circle().fill(Color(nsColor: .systemRed)).frame(width: 7, height: 7)
+        default: Circle().fill(Color.white.opacity(0.18)).frame(width: 5, height: 5)
+        }
+    }
+}
+
+struct MessageBubble: View {
+    let fromUser: Bool
+    let text: String
+
+    var body: some View {
+        if fromUser {
+            HStack {
+                Spacer(minLength: 80)
+                Text(text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.1)))
+                    .textSelection(.enabled)
+            }
+        } else {
+            Text(ConversationView.markdown(text))
+                .font(.system(size: 13.5))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
