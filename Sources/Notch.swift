@@ -490,7 +490,8 @@ final class NotchController {
     private func clickNearNotch() {
         guard let g = NotchGeometry.current() else { return }
         let m = NSEvent.mouseLocation
-        let zone = (g.hasNotch ? g.notch : idleCanvas(g)).union(isExpanded ? .zero : shapeGlobal)
+        // the same width that opens it lower down: the notch plus room on each side
+        let zone = hotZoneRect(g).union(isExpanded ? .zero : shapeGlobal)
         guard m.y >= g.screen.maxY - 1.5, m.x >= zone.minX, m.x <= zone.maxX else { return }
         // the same click may already have closed it (the "click outside" monitor): it's a toggle, not a reopen
         if CACurrentMediaTime() - lastCollapse < 0.3 { return }
@@ -1678,7 +1679,7 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 6) {
             context
             if let n = chat.notice { notice(n) }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
                 if !chat.attachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -1687,7 +1688,7 @@ struct Composer: View {
                                     .transition(.scale(scale: 0.5, anchor: .bottomLeading).combined(with: .opacity))
                             }
                         }
-                        .padding(.top, 8).padding(.leading, 8).padding(.trailing, 4)
+                        .padding(.top, 9).padding(.bottom, 3).padding(.leading, 8).padding(.trailing, 6)   // room to grow on hover
                     }
                 }
                 HStack(alignment: .center, spacing: 8) {
