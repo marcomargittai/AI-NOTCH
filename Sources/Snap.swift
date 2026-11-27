@@ -270,7 +270,7 @@ final class SnapView: NSView {
     }
     override func cursorUpdate(with e: NSEvent) { NSCursor.crosshair.set() }
     override func mouseEntered(with e: NSEvent) { NSCursor.crosshair.set() }
-    override func mouseMoved(with e: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseMoved(with e: NSEvent) { NSCursor.crosshair.set(); NotchController.shared.hoverCheck() }
     override func mouseExited(with e: NSEvent) { NSCursor.arrow.set() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 

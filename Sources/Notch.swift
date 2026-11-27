@@ -223,6 +223,30 @@ final class NotchModel: ObservableObject {
     @Published var panelHeight: CGFloat = 120      // measured height of the expanded panel
     @Published var focusToken = 0                  // bump to focus the composer
     @Published var contentShown = false
+    /// The size the shape is heading to when you drag it up (the panel from the big chat,
+    /// the notch from the panel): it narrows toward it as you pull.
+    @Published var dragTarget: CGSize = .zero
+
+    /// Width while dragged: pulling up narrows it toward `dragTarget`, pulling down or sideways
+    /// widens it a touch, like a drop of water getting heavier.
+    var stretchedWidth: CGFloat {
+        var w = shape.width
+        if stretch < 0, dragTarget.width > 0, dragTarget.width < shape.width {
+            let span = max(1, shape.height - dragTarget.height)
+            let p = min(1, -stretch / span)
+            w += (dragTarget.width - shape.width) * p
+        }
+        return w + max(0, stretch) * 0.35 + abs(dragX) * 0.12
+    }
+}
+
+/// Lets the chat box glide between the panel and the big chat.
+private struct ComposerSpaceKey: EnvironmentKey { static let defaultValue: Namespace.ID? = nil }
+extension EnvironmentValues {
+    var composerSpace: Namespace.ID? {
+        get { self[ComposerSpaceKey.self] }
+        set { self[ComposerSpaceKey.self] = newValue }
+    }
 }
 
 // MARK: - Window
@@ -240,6 +264,7 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
         let down = e.locationInWindow
         let screenDown = NSEvent.mouseLocation
         let before = NotchController.shared.actions
+        NotchController.shared.engaged()
         dlog("click reached the notch window")
         super.mouseDown(with: e)
         let point = convert(down, from: nil)
@@ -528,11 +553,12 @@ final class NotchController {
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { [weak self] e in
             moved()
             if e.type == .mouseMoved { self?.pushAgainstTop(e) }
+            self?.hoverCheck()
         }) {
             mouseMonitors.append(m)
         }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] e in
-            moved(); self?.pushAgainstTop(e); return e
+            moved(); self?.pushAgainstTop(e); self?.hoverCheck(); return e
         }) {
             mouseMonitors.append(m)
         }
@@ -603,7 +629,33 @@ final class NotchController {
             pushes.removeAll()
             dlog("pushed up against the top → open")
             expand()
+            openedByPush = true
+            pushOpenedAt = now
         }
+    }
+
+    // MARK: hover-to-close (only after a push-open)
+
+    /// Opened by pushing the cursor up: it's a peek, so it closes again when the cursor leaves
+    /// the notch's shape. A click or a key inside turns it into a normal open notch.
+    private(set) var openedByPush = false
+    private var pushOpenedAt: CFTimeInterval = 0
+
+    func engaged() { openedByPush = false }
+
+    func hoverCheck() {
+        guard openedByPush else { return }
+        guard isExpanded else { openedByPush = false; return }
+        let m = NSEvent.mouseLocation
+        // the shape as drawn right now, reaching up to the screen's very top edge
+        var r = shapeGlobal
+        r.size.height += 2
+        if r.contains(m) { return }
+        // give it a moment to finish opening under a cursor that's still at the edge
+        guard CACurrentMediaTime() - pushOpenedAt > 0.35 else { return }
+        dlog("left the push-opened notch → close")
+        openedByPush = false
+        collapse()
     }
 
     /// The bottom edge of the notch reaches toward a nearby cursor like a drop of water:
@@ -677,6 +729,7 @@ final class NotchController {
         setSeeThrough(forSelection: nil)
         guard isExpanded, let g = NotchGeometry.current() else { return }
         lastCollapse = CACurrentMediaTime()
+        openedByPush = false
         removeDismissMonitors()
         panel?.resignKey()
         if wantsCompact { goCompact(g) } else { goHidden(g) }
@@ -715,6 +768,24 @@ final class NotchController {
         withAnimation(.spring(duration: 0.25)) { chat.select(list[next]) }
         if state == .full { store.markSeen(list[next]) }
         focusComposer()
+    }
+
+    /// What dragging up shrinks toward: the panel from the big chat, the notch from the panel.
+    private func updateDragTarget() {
+        guard let g = model.geo else { return }
+        switch state {
+        case .full: model.dragTarget = expandedRect(g).size
+        case .expanded: model.dragTarget = (wantsCompact ? compactRect(g) : hiddenRect(g)).size
+        default: model.dragTarget = .zero
+        }
+    }
+
+    /// When a pull-up is let go: start the next shape from exactly where the finger left it.
+    private func carryDraggedShape() {
+        let w = model.stretchedWidth - abs(model.dragX) * 0.12
+        let h = max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
+        model.shape = CGRect(x: model.shape.midX - w / 2, y: model.shape.minY, width: w, height: h)
+        model.stretch = 0
     }
 
     /// The screen the notch is on.
@@ -808,10 +879,7 @@ final class NotchController {
             if dy < -70 || predicted < -220 {
                 // carry the pulled-up size into the next shape, like water finding its level
                 var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) {
-                    model.shape.size.height = max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
-                    model.stretch = 0
-                }
+                withTransaction(t) { carryDraggedShape() }
                 withAnimation(Motion.shrink) { model.dragX = 0 }
                 if dy < -320 || predicted < -700 { collapse() } else { backToPanel() }
             } else {
@@ -835,10 +903,7 @@ final class NotchController {
             if dy < -50 || predicted < -140 {
                 // let it go: keep the pulled-up size as the starting point and close from there
                 var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) {
-                    model.shape.size.height = max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
-                    model.stretch = 0
-                }
+                withTransaction(t) { carryDraggedShape() }
                 withAnimation(Motion.shrink) { model.dragX = 0 }
                 collapse()
             } else {
@@ -983,8 +1048,25 @@ final class NotchController {
             ensureContentVisible()
             return
         }
+        // panel ⇄ big chat: no fade to black. The shape morphs, the content stays, the two views
+        // cross over and the chat box glides from one spot to the other.
+        if (state == .expanded && mode == .full) || (state == .full && mode == .expanded), model.mode == state {
+            state = mode
+            modeGeneration += 1
+            updateDragTarget()
+            let anim = mode == .full ? Motion.grow : Motion.resize
+            withAnimation(anim) {
+                model.mode = mode
+                model.contentShown = true
+            }
+            morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
+                  animation: anim, animateContent: true, completion: completion)
+            ensureContentVisible()
+            return
+        }
         state = mode
         modeGeneration += 1
+        updateDragTarget()
         if mode != .hidden && mode != .compact { dropActive = false; model.dropDepth = 0 }
         let gen = modeGeneration
         defer { ensureContentVisible() }
@@ -1031,7 +1113,7 @@ final class NotchController {
     }
 
     private func morph(to target: NSRect, finalCanvas: NSRect?, bottom: CGFloat, ear: CGFloat, earY: CGFloat = 0,
-                       animation: Animation, completion: (() -> Void)? = nil) {
+                       animation: Animation, animateContent: Bool = false, completion: (() -> Void)? = nil) {
         let p = ensurePanel()
         let wasVisible = p.isVisible
         var from = shapeGlobal
@@ -1049,8 +1131,9 @@ final class NotchController {
         if !wasVisible { p.orderFrontRegardless() }
 
         shapeGlobal = target
-        model.content = local(target)
+        if !animateContent { model.content = local(target) }
         withAnimation(animation) {
+            if animateContent { model.content = local(target) }
             model.shape = local(target)
             model.bottomRadius = bottom
             model.earRadius = ear
@@ -1073,6 +1156,7 @@ final class NotchController {
             self?.collapse()
         }) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
+            self?.engaged()
             if PreviewController.shared.isOpen { return e }                            // the viewer handles its keys
             if e.keyCode == 48, e.modifierFlags.contains(.control) {                     // ⌃Tab / ⌃⇧Tab
                 self?.cycleChat(backwards: e.modifierFlags.contains(.shift))
@@ -1114,6 +1198,7 @@ final class NotchController {
 
 struct NotchRootView: View {
     @ObservedObject var model: NotchModel
+    @Namespace private var composerSpace
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -1158,9 +1243,7 @@ struct NotchRootView: View {
     private var stretchedHeight: CGFloat {
         max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
     }
-    private var stretchedWidth: CGFloat {
-        model.shape.width + max(0, model.stretch) * 0.35 + abs(model.dragX) * 0.12
-    }
+    private var stretchedWidth: CGFloat { model.stretchedWidth }
     private var shapeX: CGFloat { model.shape.minX - (stretchedWidth - model.shape.width) / 2 + model.dragX }
     /// The content rides along with the shape: sideways 1:1, and about half of the vertical pull.
     private var contentShift: CGSize { CGSize(width: model.dragX, height: model.stretch * 0.5) }
@@ -1182,8 +1265,12 @@ struct NotchRootView: View {
                 AlertView(alert: a, geo: g)
             case .expanded:
                 PanelView(model: model, geo: g)
+                    .environment(\.composerSpace, composerSpace)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             case .full:
                 FullChatView(model: model, geo: g)
+                    .environment(\.composerSpace, composerSpace)
+                    .transition(.opacity.combined(with: .scale(scale: 1.02, anchor: .top)))
             }
         }
     }
@@ -1809,6 +1896,7 @@ struct ConversationView: View {
 
 struct Composer: View {
     @ObservedObject var model: NotchModel
+    @Environment(\.composerSpace) private var space
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var store = RunStore.shared
     @FocusState private var focused: Bool
@@ -1846,6 +1934,7 @@ struct Composer: View {
                 .fill(Color.white.opacity(0.09)))
             .animation(.spring(response: 0.32, dampingFraction: 0.78), value: chat.attachments)
         }
+        .modifier(GlideBetweenViews(space: space))
         .onChange(of: model.focusToken) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
         }
@@ -1911,6 +2000,15 @@ struct Composer: View {
 }
 
 /// "Talking to …": continue one of your recent chats, or start a new one in a project.
+/// The chat box is the same in the panel and the big chat: when one becomes the other, it
+/// slides from its old spot to its new one instead of fading out and back in.
+private struct GlideBetweenViews: ViewModifier {
+    let space: Namespace.ID?
+    func body(content: Content) -> some View {
+        if let space { content.matchedGeometryEffect(id: "composer", in: space) } else { content }
+    }
+}
+
 /// A screenshot waiting in the chat box: click to look at it, × to remove it.
 struct AttachmentThumb: View {
     let attachment: Attachment
