@@ -2043,37 +2043,60 @@ struct AttachmentThumb: View {
         let s = attachment.pixelSize
         let h: CGFloat = 44
         let w = min(96, max(32, h * s.width / max(s.height, 1)))
-        Image(nsImage: attachment.thumb)
-            .resizable()
-            .aspectRatio(contentMode: .fill)
-            .frame(width: w, height: h)
-            .clipped()                                   // the filled image must not reach past its own tile
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
-            .overlay(alignment: .topTrailing) {
-                Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { chat.removeAttachment(attachment) } } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 7.5, weight: .heavy))
-                        .foregroundStyle(.black)
-                        .frame(width: 16, height: 16)
-                        .background(Circle().fill(Color.white.opacity(0.92)))
-                }
-                .buttonStyle(.plain)
-                .offset(x: 5, y: -5)
-                .opacity(hover ? 1 : 0)
-                .help("Remove")
+        ZStack(alignment: .topTrailing) {
+            // only the picture grows on hover; the hover/click area below stays put, so its edge
+            // never moves under the cursor (that made it flicker in and out)
+            Image(nsImage: attachment.thumb)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: w, height: h)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                .scaleEffect(hover ? 1.03 : 1)
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hover)
+                .overlay(CursorArea(cursor: .zoomIn))
+                .contentShape(Rectangle())
+                .onTapGesture { PreviewController.shared.show(attachment) }
+                .help("Click to view and draw on it")
+            Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { chat.removeAttachment(attachment) } } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7.5, weight: .heavy))
+                    .foregroundStyle(.black)
+                    .frame(width: 16, height: 16)
+                    .background(Circle().fill(Color.white.opacity(0.92)))
+                    .contentShape(Circle())
             }
-            .scaleEffect(hover ? 1.03 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hover)
-            .onHover { h in
-                hover = h
-                (h ? NSCursor.zoomIn : NSCursor.arrow).set()
-            }
-            .onContinuousHover { phase in if case .active = phase { NSCursor.zoomIn.set() } }
-            .onTapGesture { PreviewController.shared.show(attachment) }
-            .help("Click to view and draw on it")
+            .buttonStyle(.plain)
+            .offset(x: 5, y: -5)
+            .opacity(hover ? 1 : 0)
+            .help("Remove")
+        }
+        .frame(width: w, height: h)
+        .contentShape(Rectangle().inset(by: -6))        // includes the × corner, so it doesn't vanish under you
+        .onHover { hover = $0 }
     }
+}
+
+/// Shows `cursor` over this area the standard AppKit way (a cursor-update tracking area), so
+/// SwiftUI doesn't reset it to the arrow on every mouse move. Clicks pass straight through.
+struct CursorArea: NSViewRepresentable {
+    let cursor: NSCursor
+    final class V: NSView {
+        var cursor: NSCursor = .arrow
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                           owner: self))
+        }
+        override func cursorUpdate(with e: NSEvent) { cursor.set() }
+        override func mouseEntered(with e: NSEvent) { cursor.set() }
+        override func mouseExited(with e: NSEvent) { NSCursor.arrow.set() }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> V { let v = V(); v.cursor = cursor; return v }
+    func updateNSView(_ v: V, context: Context) { v.cursor = cursor }
 }
 
 /// Pictures you sent, shown small in your message.
