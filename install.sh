@@ -22,5 +22,5 @@ cp -R "Claude Runs.app" "$DEST"
 # make sure macOS knows about the new build (each build has a fresh ad-hoc signature)
 "$LSREGISTER" -f "$DEST" >/dev/null 2>&1 || true
 
-open "$DEST"
+if [ $# -gt 0 ]; then open "$DEST" --args "$@"; else open "$DEST"; fi
 echo "Installed and started: $DEST"

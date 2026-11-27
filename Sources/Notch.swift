@@ -192,8 +192,8 @@ final class NotchController {
 
     // sizes
     private let panelWidth: CGFloat = 480
-    private let alertWidth: CGFloat = 380
-    private let alertBody: CGFloat = 54
+    private let alertWidth: CGFloat = 300
+    private let alertBody: CGFloat = 32
     /// Motion vocabulary. Growing is quick with a hint of overshoot (it feels alive),
     /// shrinking is decisive with no bounce, content comes into focus a beat after the shape.
     private enum Motion {
@@ -266,7 +266,7 @@ final class NotchController {
     }
 
     private func alertRect(_ g: NotchGeometry) -> NSRect {
-        let w = max(alertWidth, g.notch.width + 160) + 16
+        let w = max(alertWidth, g.notch.width + 120) + 16
         let h = g.notch.height + alertBody
         return clamp(NSRect(x: g.notch.midX - w / 2, y: g.notch.maxY - h, width: w, height: h), g)
     }
@@ -509,8 +509,24 @@ final class NotchController {
 
     private func presentAlert(_ a: AlertInfo) {
         guard let g = NotchGeometry.current() else { return }
-        go(.alert(a), to: alertRect(g), finalCanvas: alertRect(g), bottom: 18, ear: 10, earY: stripEarY(g))
-        scheduleAlertEnd(after: a.kind == .waiting ? 7 : 4.5)
+        let rect = alertRect(g)
+        go(.alert(a), to: rect, finalCanvas: magnetCanvas(rect), bottom: 16, ear: 10, earY: stripEarY(g))
+        drip(atX: rect.width / 2)
+        scheduleAlertEnd(after: a.kind == .waiting ? 10 : 8)
+    }
+
+    /// A drop forms under the alert as it lands, then pulls back in — like a drip.
+    private func drip(atX x: CGFloat) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self, case .alert = self.state else { return }
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { self.model.dropX = x; self.model.dropWidth = 30 }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) { self.model.dropDepth = 10 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
+                guard let self, case .alert = self.state else { return }
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.42)) { self.model.dropDepth = 0 }
+            }
+        }
     }
 
     private func scheduleAlertEnd(after s: TimeInterval) {
@@ -922,55 +938,54 @@ struct ArcSpinner: NSViewRepresentable {
 struct AlertView: View {
     let alert: AlertInfo
     let geo: NotchGeometry
+    @State private var hover = false
 
     var body: some View {
         let r = alert.run
         VStack(spacing: 0) {
             Color.clear.frame(height: geo.notch.height)
-            HStack(spacing: 11) {
+            HStack(spacing: 8) {
                 ZStack {
-                    Circle().fill(tint.gradient).frame(width: 28, height: 28)
+                    Circle().fill(tint.gradient).frame(width: 18, height: 18)
                     Image(systemName: icon)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 8.5, weight: .heavy))
                         .foregroundStyle(.white)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(r.headline)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text("\(r.subline) · \(verb)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                if alert.kind == .finished {
-                    Text(formatDuration(r.duration))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.4))
-                }
+                Text(r.headline)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(hover ? 0.8 : 0.3))
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 18)
             .frame(maxHeight: .infinity)
         }
         .contentShape(Rectangle())
         .onTapGesture { NotchController.shared.alertTapped(alert) }
-        .onHover { NotchController.shared.alertHover($0) }
+        .onHover { h in hover = h; NotchController.shared.alertHover(h) }
+        .help("Open this chat")
     }
 
+    private var detail: String {
+        switch alert.kind {
+        case .finished: return alert.run.isQuickChat ? "answered" : alert.run.subline
+        case .waiting: return "needs your OK"
+        case .failed: return "stopped with an error"
+        }
+    }
     private var tint: Color {
         switch alert.kind { case .finished: return .green; case .waiting: return .pink; case .failed: return .red }
     }
     private var icon: String {
         switch alert.kind { case .finished: return "checkmark"; case .waiting: return "hand.raised.fill"; case .failed: return "exclamationmark" }
-    }
-    private var verb: String {
-        switch alert.kind {
-        case .finished: return alert.run.isQuickChat ? "answered" : "finished"
-        case .waiting: return "needs your OK"
-        case .failed: return "stopped with an error"
-        }
     }
 }
 
@@ -1468,6 +1483,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if HookInstaller.isInstalled, let bundled = Bundle.main.url(forResource: "hook", withExtension: "sh"),
            let a = try? Data(contentsOf: bundled), let b = try? Data(contentsOf: HookInstaller.hookURL), a != b {
             try? HookInstaller.install()
+        }
+        if CommandLine.arguments.contains("--demo-alert") {
+            var r = Run(id: "demo-alert")
+            r.title = "Fix the timeline scrubbing jitter"
+            r.cwd = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer/film-board").path
+            r.state = .finished
+            r.startedAt = Date().addingTimeInterval(-134)
+            r.finishedAt = Date()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                NotchController.shared.showAlert(AlertInfo(run: r, kind: .finished))
+            }
         }
         if !HookInstaller.isInstalled || CommandLine.arguments.contains("--open") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { NotchController.shared.expand() }
