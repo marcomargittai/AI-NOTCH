@@ -153,7 +153,7 @@ final class NotchModel: ObservableObject {
     @Published var dropX: CGFloat = 0
     @Published var dropDepth: CGFloat = 0
     @Published var dropWidth: CGFloat = 180
-    @Published var idleHit: CGRect = .zero         // no-notch Macs: invisible click strip
+    @Published var hotZone: CGRect = .zero         // invisible click/drag area over and around the notch
     @Published var stretch: CGFloat = 0            // live drag: <0 pulled up, >0 pulled down
     @Published var dragX: CGFloat = 0              // live drag sideways
     @Published var geo: NotchGeometry?
@@ -353,10 +353,17 @@ final class NotchController {
         go(.hidden, to: hiddenRect(g), finalCanvas: magnetCanvas(idleCanvas(g)), bottom: 8, ear: 0)
     }
 
+    /// Where a click opens the panel while it's closed: the notch plus some room on each side,
+    /// full menu-bar height (no notch: a strip in the middle of the menu bar).
+    private func hotZoneRect(_ g: NotchGeometry) -> NSRect {
+        let base = g.hasNotch ? g.notch : idleCanvas(g)
+        return base.insetBy(dx: -28, dy: 0)
+    }
+
     /// Room around the resting shape for the droplet. Transparent pixels pass clicks
     /// through to whatever is underneath, so this doesn't block anything.
     private func magnetCanvas(_ r: NSRect) -> NSRect {
-        NSRect(x: r.minX - 24, y: r.minY - NotchShape.dropRoom, width: r.width + 48, height: r.height + NotchShape.dropRoom)
+        NSRect(x: r.minX - 40, y: r.minY - NotchShape.dropRoom, width: r.width + 80, height: r.height + NotchShape.dropRoom)
     }
 
     // MARK: magnetic droplet
@@ -601,7 +608,7 @@ final class NotchController {
     private func setCanvas(_ r: NSRect) {
         canvasRect = r
         model.canvas = r.size
-        if let g = model.geo, !g.hasNotch { model.idleHit = local(idleCanvas(g)) } else { model.idleHit = .zero }
+        if let g = model.geo { model.hotZone = local(hotZoneRect(g)) }
         ensurePanel().setFrame(r, display: true)
     }
 
@@ -740,13 +747,15 @@ struct NotchRootView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if model.mode == .hidden, model.idleHit.width > 0 {
-                // no notch: an invisible strip in the middle of the menu bar opens the panel
-                Color.black.opacity(0.02)
-                    .frame(width: model.idleHit.width, height: model.idleHit.height)
+            if model.mode == .hidden || model.mode == .compact {
+                // generous, invisible hot zone: the whole notch height (right up to the screen's
+                // top pixel) and a bit to either side. Barely-there alpha so it still catches clicks.
+                Color.black.opacity(0.012)
+                    .frame(width: model.hotZone.width, height: model.hotZone.height)
                     .contentShape(Rectangle())
                     .onTapGesture { NotchController.shared.expand() }
-                    .offset(x: model.idleHit.minX, y: model.idleHit.minY)
+                    .notchDrag()
+                    .offset(x: model.hotZone.minX, y: model.hotZone.minY)
             }
             if model.mode == .expanded {
                 // empty area around the open panel: a click here closes it
