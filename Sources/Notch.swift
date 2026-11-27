@@ -1099,7 +1099,7 @@ struct CompactView: View {
                 // the spinning ring while chats run; when the last one finishes it contracts
                 // into a small white dot (click it to go to that chat)
                 if running > 0 || store.unseenCount > 0 {
-                    RingDot(count: running, waiting: store.isWaiting, dot: running == 0)
+                    RingDot(count: running, waiting: store.isWaiting, dot: running == 0, pulse: store.pulseWhileRunning)
                         .hoverGrow(scale: running == 0 ? 1.35 : 1.12)
                         .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
@@ -1139,9 +1139,26 @@ struct RingDot: View {
     let count: Int
     var waiting = false
     var dot: Bool
+    var pulse = false
     @State private var shown = 1
 
     var body: some View {
+        if pulse { pulseDot } else { ring }
+    }
+
+    /// The other look: one small dot. White and gently pulsing while working (like Claude's own
+    /// "working" indicator), amber when a chat needs you, steady blue once it's done.
+    private var pulseDot: some View {
+        Circle()
+            .fill(dot ? Color.finishedDot : (waiting ? Color.needsYou : Color.white))
+            .frame(width: 6, height: 6)
+            .phaseAnimator(dot ? [1.0] : [1.0, 0.28]) { c, o in c.opacity(o) } animation: { _ in .easeInOut(duration: 0.85) }
+            .frame(width: 18, height: 18)
+            .animation(.easeInOut(duration: 0.35), value: dot)
+            .animation(.easeInOut(duration: 0.35), value: waiting)
+    }
+
+    private var ring: some View {
         ZStack {
             Annulus(t: dot ? 1 : 0)
                 .fill(dot ? Color.finishedDot : Color.white.opacity(0.18), style: FillStyle(eoFill: true))
@@ -1433,6 +1450,12 @@ struct SettingsMenu: View {
             Picker("When a Chat Finishes", selection: $store.subtleFinish) {
                 Text("Show a Banner").tag(false)
                 Text("Just a Dot").tag(true)
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Picker("While Working", selection: $store.pulseWhileRunning) {
+                Text("Spinning Ring").tag(false)
+                Text("Pulsing Dot").tag(true)
             }
             .pickerStyle(.inline)
             Divider()

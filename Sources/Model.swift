@@ -192,6 +192,10 @@ final class RunStore: ObservableObject {
     @Published var subtleFinish = UserDefaults.standard.bool(forKey: "subtleFinish") {
         didSet { UserDefaults.standard.set(subtleFinish, forKey: "subtleFinish") }
     }
+    /// While chats run: the spinning ring with the count (default), or a small pulsing dot.
+    @Published var pulseWhileRunning = UserDefaults.standard.bool(forKey: "pulseWhileRunning") {
+        didSet { UserDefaults.standard.set(pulseWhileRunning, forKey: "pulseWhileRunning") }
+    }
     /// Called when something deserves the user's attention (notch alert).
     var onAlert: ((Run, AlertKind) -> Void)?
     /// Whether the quick-chat panel is open (quick chats count as seen while it is).
