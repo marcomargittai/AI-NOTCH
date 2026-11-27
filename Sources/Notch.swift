@@ -1127,13 +1127,13 @@ struct RingDot: View {
         ZStack {
             Annulus(t: dot ? 1 : 0)
                 .fill(Color.white.opacity(dot ? 1 : 0.18), style: FillStyle(eoFill: true))
-            ArcSpinner(color: waiting ? .systemPink : .white, lineWidth: 1.6, period: 1.1)
+            ArcSpinner(color: waiting ? NSColor.needsYou : .white, lineWidth: 1.6, period: 1.1)
                 .frame(width: 18, height: 18)
                 .opacity(dot ? 0 : 1)
                 .scaleEffect(dot ? 0.3 : 1)
             Text("\(shown)")
                 .font(.system(size: shown > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(waiting ? Color.pink : Color.white)
+                .foregroundStyle(waiting ? Color.needsYou : Color.white)
                 .contentTransition(.numericText())
                 .opacity(dot ? 0 : 1)
                 .scaleEffect(dot ? 0.3 : 1)
@@ -1171,10 +1171,10 @@ struct RingCount: View {
     var body: some View {
         ZStack {
             Circle().stroke(Color.white.opacity(0.18), lineWidth: 1.6)
-            ArcSpinner(color: waiting ? .systemPink : .white, lineWidth: 1.6, period: 1.1)
+            ArcSpinner(color: waiting ? NSColor.needsYou : .white, lineWidth: 1.6, period: 1.1)
             Text("\(count)")
                 .font(.system(size: count > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(waiting ? Color.pink : Color.white)
+                .foregroundStyle(waiting ? Color.needsYou : Color.white)
                 .contentTransition(.numericText())
         }
         .frame(width: 18, height: 18)
@@ -1307,10 +1307,10 @@ struct AlertView: View {
         }
     }
     private var tint: Color {
-        switch alert.kind { case .finished: return .green; case .waiting: return .pink; case .failed: return .red }
+        switch alert.kind { case .finished: return .green; case .waiting: return .needsYou; case .failed: return .red }
     }
     private var icon: String {
-        switch alert.kind { case .finished: return "checkmark"; case .waiting: return "hand.raised.fill"; case .failed: return "exclamationmark" }
+        switch alert.kind { case .finished: return "checkmark"; case .waiting: return "ellipsis.bubble.fill"; case .failed: return "exclamationmark" }
     }
 }
 
@@ -1524,7 +1524,7 @@ struct RunRow: View {
     @ViewBuilder private var indicator: some View {
         switch run.state {
         case .running: SpinnerRing(size: 13)
-        case .waiting: Image(systemName: "hand.raised.fill").font(.system(size: 12)).foregroundStyle(.pink)
+        case .waiting: Image(systemName: "ellipsis.bubble.fill").font(.system(size: 12)).foregroundStyle(Color.needsYou)
         default:
             if run.failed {
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: 14)).foregroundStyle(.red)
@@ -2000,4 +2000,14 @@ struct ClaudeRunsApp: App {
 
 func dlog(_ s: String) {
     if ProcessInfo.processInfo.environment["CLAUDE_RUNS_DEBUG"] != nil { FileHandle.standardError.write(("[runs] " + s + "\n").data(using: .utf8)!) }
+}
+
+// MARK: - Colors
+
+extension NSColor {
+    /// "Needs you": a warm amber, like Claude's own "Awaiting input" tag. Not an alarm.
+    static let needsYou = NSColor(srgbRed: 0.93, green: 0.66, blue: 0.26, alpha: 1)
+}
+extension Color {
+    static let needsYou = Color(nsColor: .needsYou)
 }
