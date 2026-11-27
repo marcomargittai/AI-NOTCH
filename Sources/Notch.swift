@@ -601,13 +601,27 @@ final class NotchController {
     private var lastPushOpen: CFTimeInterval = 0
     private enum Push {
         static let window: CFTimeInterval = 0.25   // only the last quarter second counts
-        static let needed: CGFloat = 70            // points of upward push in that time (~280 pt/s)
+        static let needed: CGFloat = 110           // points of upward push in that time (~440 pt/s)
+        static let settle: CFTimeInterval = 0.3    // be in the menu bar this long before pushes count
         static let reachSide: CGFloat = 140        // beside the notch, on each side
     }
 
+    private var inBarSince: CFTimeInterval?
+
     private func pushAgainstTop(_ e: NSEvent) {
-        guard state == .hidden || state == .compact, let g = model.geo else { pushes.removeAll(); return }
+        guard let g = model.geo else { return }
         let m = NSEvent.mouseLocation
+        let now0 = CACurrentMediaTime()
+        // Intent: resting in the menu bar and then pushing up means "open". Flying up from the
+        // middle of the screen and overshooting into the edge doesn't: those pushes only count
+        // once the cursor has been in the menu bar for a moment.
+        if m.y >= g.screen.maxY - max(g.notch.height, 24) {
+            if inBarSince == nil { inBarSince = now0 }
+        } else {
+            inBarSince = nil
+        }
+        guard state == .hidden || state == .compact else { pushes.removeAll(); return }
+        guard let since = inBarSince, now0 - since >= Push.settle else { pushes.removeAll(); return }
         guard m.y >= g.screen.maxY - 2, abs(m.x - g.notch.midX) < g.notch.width / 2 + Push.reachSide else {
             pushes.removeAll(); return
         }
