@@ -490,12 +490,22 @@ final class NotchController {
     private func clickNearNotch() {
         guard let g = NotchGeometry.current() else { return }
         let m = NSEvent.mouseLocation
-        // the same width that opens it lower down: the notch plus room on each side
-        let zone = hotZoneRect(g).union(isExpanded ? .zero : shapeGlobal)
-        guard m.y >= g.screen.maxY - 1.5, m.x >= zone.minX, m.x <= zone.maxX else { return }
         // the same click may already have closed it (the "click outside" monitor): it's a toggle, not a reopen
         if CACurrentMediaTime() - lastCollapse < 0.3 { return }
-        if isExpanded { collapse() } else if state == .hidden || state == .compact { expand() }
+        if isExpanded {
+            // open: only the screen's very top row reaches us this way (the rest is our own window)
+            let zone = hotZoneRect(g)
+            if m.y >= g.screen.maxY - 1.5, m.x >= zone.minX, m.x <= zone.maxX { collapse() }
+            return
+        }
+        guard state == .hidden || state == .compact else { return }
+        // Closed: a click anywhere on the notch or its hot zone opens it, even when macOS hands the
+        // click to the menu bar. That happens at the very top row, and also after the notch changed
+        // shape under a cursor that hasn't moved since: the window server keeps its old idea of
+        // which window is under the cursor until the mouse moves.
+        var zone = hotZoneRect(g).union(shapeGlobal)
+        zone.size.height = g.screen.maxY - zone.minY + 2
+        if zone.contains(m) { expand() }
     }
     private var lastCollapse: CFTimeInterval = 0
 
