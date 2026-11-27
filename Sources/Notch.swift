@@ -525,10 +525,15 @@ final class NotchController {
 
     private func startMagnet() {
         let moved: () -> Void = { [weak self] in self?.mouseMoved() }
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { _ in moved() }) {
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { [weak self] e in
+            moved()
+            if e.type == .mouseMoved { self?.pushAgainstTop(e) }
+        }) {
             mouseMonitors.append(m)
         }
-        if let m = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { e in moved(); return e }) {
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] e in
+            moved(); self?.pushAgainstTop(e); return e
+        }) {
             mouseMonitors.append(m)
         }
         // Safety net for the very top pixel row: there macOS sometimes hands the click to the
@@ -560,6 +565,46 @@ final class NotchController {
         if zone.contains(m) { expand() }
     }
     private var lastCollapse: CFTimeInterval = 0
+
+    // MARK: push up to open
+
+    /// Throw the cursor up against the top edge near the notch and keep pushing: once the
+    /// cursor is pinned there, macOS still reports how far the mouse moves. Upward push is added
+    /// up over a short window; a quick, firm push opens the notch, a slow drift never does.
+    private var pushes: [(t: CFTimeInterval, dy: CGFloat)] = []
+    private var lastPushOpen: CFTimeInterval = 0
+    private enum Push {
+        static let window: CFTimeInterval = 0.25   // only the last quarter second counts
+        static let needed: CGFloat = 70            // points of upward push in that time (~280 pt/s)
+        static let reachSide: CGFloat = 140        // beside the notch, on each side
+    }
+
+    private func pushAgainstTop(_ e: NSEvent) {
+        guard state == .hidden || state == .compact, let g = model.geo else { pushes.removeAll(); return }
+        let m = NSEvent.mouseLocation
+        guard m.y >= g.screen.maxY - 2, abs(m.x - g.notch.midX) < g.notch.width / 2 + Push.reachSide else {
+            pushes.removeAll(); return
+        }
+        let up = -e.deltaY                                  // deltaY is positive when moving down
+        if up <= 0 { if up < -1 { pushes.removeAll() }; return }
+        let now = CACurrentMediaTime()
+        pushes.append((now, up))
+        pushes.removeAll { now - $0.t > Push.window }
+        let total = pushes.reduce(0) { $0 + $1.dy }
+
+        // feel it build: the droplet sinks a little as you push
+        if dropActive || total > 8 {
+            withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.7)) {
+                model.dropDepth = min(NotchShape.dropRoom - 1, max(model.dropDepth, 3 + 14 * min(1, total / Push.needed)))
+            }
+        }
+        if total >= Push.needed, now - lastPushOpen > 1, now - lastCollapse > 0.4 {
+            lastPushOpen = now
+            pushes.removeAll()
+            dlog("pushed up against the top → open")
+            expand()
+        }
+    }
 
     /// The bottom edge of the notch reaches toward a nearby cursor like a drop of water:
     /// the closer you get, the deeper it hangs; it follows you sideways with a liquid lag.
