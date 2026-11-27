@@ -1375,7 +1375,7 @@ struct PanelView: View {
             if chat.hasConversation { ConversationView() }
             Composer(model: model)
             if otherRuns.isEmpty && !chat.hasConversation {
-                Text("⌥⌘  ·  ⌘N new chat  ·  esc")
+                Text("⌥Space  ·  ⌘N new chat  ·  esc")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.white.opacity(0.2))
                     .frame(maxWidth: .infinity)
@@ -1463,7 +1463,7 @@ struct SettingsMenu: View {
             Toggle("Sound", isOn: $store.soundEnabled)
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isOn }))
             Divider()
-            Text("Open with ⌥⌘ (tap) or ⌃⌥Space")
+            Text("Open with ⌥Space, a tap of ⌥⌘, or ⌃⌥Space")
             if !hooksInstalled {
                 Button("Connect to Claude Code") { try? HookInstaller.install(); hooksInstalled = HookInstaller.isInstalled }
             }
@@ -1992,11 +1992,27 @@ final class ModifierChord {
     }
 }
 
+/// macOS only lets the frontmost app change the cursor. The notch never takes focus, so this
+/// asks the window server to accept our cursor anyway (the same switch other menu-bar tools use).
+enum BackgroundCursor {
+    private typealias MainConn = @convention(c) () -> Int32
+    private typealias SetProp = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+
+    static func enable() {
+        guard let h = dlopen(nil, RTLD_LAZY),
+              let c = dlsym(h, "_CGSDefaultConnection") ?? dlsym(h, "CGSMainConnectionID"),
+              let s = dlsym(h, "CGSSetConnectionProperty") else { return }
+        let conn = unsafeBitCast(c, to: MainConn.self)()
+        _ = unsafeBitCast(s, to: SetProp.self)(conn, conn, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
     private var chord: ModifierChord?
+    private var altSpace: HotKey?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // one instance: a newly launched copy replaces an older one
@@ -2012,6 +2028,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotchController.shared.toggle()
         }
         chord = ModifierChord { NotchController.shared.toggle() }
+        // ⌥Space too (free once Claude's own quick-entry shortcut is turned off)
+        altSpace = HotKey(id: 2, keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) {
+            NotchController.shared.toggle()
+        }
+        BackgroundCursor.enable()
         // keep the installed hook script in step with the app's bundled copy
         if HookInstaller.isInstalled, let bundled = Bundle.main.url(forResource: "hook", withExtension: "sh"),
            let a = try? Data(contentsOf: bundled), let b = try? Data(contentsOf: HookInstaller.hookURL), a != b {
