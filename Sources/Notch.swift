@@ -1313,7 +1313,7 @@ struct PanelView: View {
             if chat.hasConversation { ConversationView() }
             Composer(model: model)
             if otherRuns.isEmpty && !chat.hasConversation {
-                Text("⌃⌥Space  ·  ⌘N new chat  ·  esc")
+                Text("⌥⌘  ·  ⌘N new chat  ·  esc")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.white.opacity(0.2))
                     .frame(maxWidth: .infinity)
@@ -1395,7 +1395,7 @@ struct SettingsMenu: View {
             Toggle("Sound", isOn: $store.soundEnabled)
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isOn }))
             Divider()
-            Text("Open with ⌃⌥Space")
+            Text("Open with ⌥⌘ (tap) or ⌃⌥Space")
             if !hooksInstalled {
                 Button("Connect to Claude Code") { try? HookInstaller.install(); hooksInstalled = HookInstaller.isInstalled }
             }
@@ -1876,10 +1876,55 @@ final class HotKey {
     }
 }
 
+/// Tap ⌥⌘ on their own (press both, let go, no other key in between) to open or close.
+/// Reads the keyboard's modifier state, which needs no special permission: no key logging.
+final class ModifierChord {
+    private var timer: Timer?
+    private var downAt: CFTimeInterval?      // when ⌥⌘ were both held (and nothing else)
+    private var spoiled = false              // another modifier or key joined in
+    private let handler: () -> Void
+
+    init(handler: @escaping () -> Void) {
+        self.handler = handler
+        let t = Timer(timeInterval: 1.0 / 40, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.005
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        let f = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = f.intersection([.command, .option, .control, .shift, .function])
+        let now = CACurrentMediaTime()
+        if mods == [.command, .option] {
+            if downAt == nil { downAt = now; spoiled = false }
+            // a real key pressed while holding (⌥⌘V, ⌥⌘Esc…) means it was a shortcut, not a tap
+            if let d = downAt, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < now - d {
+                spoiled = true
+            }
+            return
+        }
+        if let d = downAt {
+            if mods.isEmpty {
+                let held = now - d
+                let since = { (t: CGEventType) in CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: t) }
+                // a key, click or scroll while holding (⌥⌘-click, ⌥⌘V…) means it was used as a modifier
+                let keyed = min(since(.keyDown), since(.leftMouseDown), since(.rightMouseDown), since(.scrollWheel)) < held + 0.05
+                if !spoiled && !keyed && held < 0.6 { handler() }
+                downAt = nil
+            } else if !mods.isSubset(of: [.command, .option]) {
+                spoiled = true                // e.g. ⇧ added: someone's typing a shortcut
+            }
+            // one of the two still held: wait for the full release
+        }
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
+    private var chord: ModifierChord?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // one instance: a newly launched copy replaces an older one
@@ -1894,6 +1939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey = HotKey(id: 1, keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)) {
             NotchController.shared.toggle()
         }
+        chord = ModifierChord { NotchController.shared.toggle() }
         // keep the installed hook script in step with the app's bundled copy
         if HookInstaller.isInstalled, let bundled = Bundle.main.url(forResource: "hook", withExtension: "sh"),
            let a = try? Data(contentsOf: bundled), let b = try? Data(contentsOf: HookInstaller.hookURL), a != b {
