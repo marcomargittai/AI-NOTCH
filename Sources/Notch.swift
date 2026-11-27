@@ -659,6 +659,19 @@ final class NotchController {
         }
     }
 
+    /// ⌃Tab / ⌃⇧Tab: step through your recent chats like browser tabs (wraps around).
+    func cycleChat(backwards: Bool) {
+        let list = store.recentChats
+        guard !list.isEmpty, !chat.isRunning else { return }
+        let i = list.firstIndex(where: { $0.id == chat.target?.id })
+        let next: Int
+        if let i { next = (i + (backwards ? -1 : 1) + list.count) % list.count }
+        else { next = backwards ? list.count - 1 : 0 }
+        withAnimation(.spring(duration: 0.25)) { chat.select(list[next]) }
+        if state == .full { store.markSeen(list[next]) }
+        focusComposer()
+    }
+
     /// The screen the notch is on.
     var screen: NSScreen? {
         guard let g = model.geo else { return nil }
@@ -1016,6 +1029,10 @@ final class NotchController {
         }) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
             if PreviewController.shared.isOpen { return e }                            // the viewer handles its keys
+            if e.keyCode == 48, e.modifierFlags.contains(.control) {                     // ⌃Tab / ⌃⇧Tab
+                self?.cycleChat(backwards: e.modifierFlags.contains(.shift))
+                return nil
+            }
             if e.keyCode == 53 {                                                        // Esc
                 if SnapController.shared.isSelecting { SnapController.shared.cancel() } else { self?.collapse() }
                 return nil
@@ -1539,7 +1556,7 @@ struct SettingsMenu: View {
             Toggle("Sound", isOn: $store.soundEnabled)
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isOn }))
             Divider()
-            Text("Open with ⌥Space, a tap of ⌥⌘, or ⌃⌥Space")
+            Text("Open with ⌥Space · ⌃Tab switches chats")
             if !hooksInstalled {
                 Button("Connect to Claude Code") { try? HookInstaller.install(); hooksInstalled = HookInstaller.isInstalled }
             }
