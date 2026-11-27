@@ -19,9 +19,7 @@ Works with chats in the Claude desktop app (Code tab) and with `claude` in any t
 ## Build and run
 
 ```bash
-./build.sh
-cp -R "Claude Runs.app" ~/Applications/
-open ~/Applications/"Claude Runs.app"
+./install.sh      # builds, replaces ~/Applications/Claude Runs.app, registers it and starts it
 ```
 
 On first launch the panel opens and offers **Connect to Claude Code**. This installs a small hook script to `~/.claude/menubar/hook.sh` and registers it in `~/.claude/settings.json` (a backup is written next to it as `settings.json.claude-runs-backup`). Turn on **Open at Login** from the **…** menu in the panel.

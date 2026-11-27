@@ -66,13 +66,29 @@ struct NotchShape: Shape {
     var bottomRadius: CGFloat
     var earRadius: CGFloat
     var earY: CGFloat = 0
+    /// Liquid droplet hanging from the bottom edge (magnetic hover).
+    var dropX: CGFloat = 0          // centre, in the shape's own coordinates
+    var dropDepth: CGFloat = 0      // how far it hangs below the body
+    var dropWidth: CGFloat = 36
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
-        get { AnimatablePair(AnimatablePair(bottomRadius, earRadius), earY) }
-        set { bottomRadius = newValue.first.first; earRadius = newValue.first.second; earY = newValue.second }
+    /// Extra height the view reserves below the body for the droplet.
+    static let dropRoom: CGFloat = 22
+
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat>,
+                                       AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(AnimatablePair(bottomRadius, earRadius), earY),
+                             AnimatablePair(AnimatablePair(dropX, dropDepth), dropWidth)) }
+        set {
+            bottomRadius = newValue.first.first.first; earRadius = newValue.first.first.second
+            earY = newValue.first.second
+            dropX = newValue.second.first.first; dropDepth = newValue.second.first.second
+            dropWidth = newValue.second.second
+        }
     }
 
-    func path(in r: CGRect) -> Path {
+    func path(in full: CGRect) -> Path {
+        // the body is the rect minus the room reserved for the droplet
+        let r = CGRect(x: full.minX, y: full.minY, width: full.width, height: max(0, full.height - Self.dropRoom))
         let y0 = r.minY + max(0, min(earY, r.height / 2))
         let e = max(0, min(earRadius, r.width / 4, (r.maxY - y0) / 2))
         let b = max(0, min(bottomRadius, r.maxY - y0 - e, (r.width - 2 * e) / 2))
@@ -82,7 +98,24 @@ struct NotchShape: Shape {
         p.addQuadCurve(to: CGPoint(x: r.minX + e, y: y0 + e), control: CGPoint(x: r.minX + e, y: y0))
         p.addLine(to: CGPoint(x: r.minX + e, y: r.maxY - b))
         p.addQuadCurve(to: CGPoint(x: r.minX + e + b, y: r.maxY), control: CGPoint(x: r.minX + e, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.maxX - e - b, y: r.maxY))
+
+        // droplet: a soft bell on the bottom edge, narrow neck, round tip
+        let flatL = r.minX + e + b, flatR = r.maxX - e - b
+        let depth = min(dropDepth, Self.dropRoom - 1)
+        let w = min(dropWidth, max(0, flatR - flatL))
+        if depth > 0.4, w > 8 {
+            let cx = min(max(dropX, flatL + w / 2), flatR - w / 2)
+            let y = r.maxY
+            p.addLine(to: CGPoint(x: cx - w / 2, y: y))
+            p.addCurve(to: CGPoint(x: cx, y: y + depth),
+                       control1: CGPoint(x: cx - w * 0.2, y: y),
+                       control2: CGPoint(x: cx - w * 0.36, y: y + depth))
+            p.addCurve(to: CGPoint(x: cx + w / 2, y: y),
+                       control1: CGPoint(x: cx + w * 0.36, y: y + depth),
+                       control2: CGPoint(x: cx + w * 0.2, y: y))
+        }
+
+        p.addLine(to: CGPoint(x: flatR, y: r.maxY))
         p.addQuadCurve(to: CGPoint(x: r.maxX - e, y: r.maxY - b), control: CGPoint(x: r.maxX - e, y: r.maxY))
         p.addLine(to: CGPoint(x: r.maxX - e, y: y0 + e))
         p.addQuadCurve(to: CGPoint(x: r.maxX, y: y0), control: CGPoint(x: r.maxX - e, y: y0))
@@ -110,6 +143,11 @@ final class NotchModel: ObservableObject {
     @Published var bottomRadius: CGFloat = 8
     @Published var earRadius: CGFloat = 0
     @Published var earY: CGFloat = 0
+    @Published var dropX: CGFloat = 0
+    @Published var dropDepth: CGFloat = 0
+    @Published var dropWidth: CGFloat = 36
+    @Published var idleHit: CGRect = .zero         // no-notch Macs: invisible click strip
+    @Published var stretch: CGFloat = 0            // live drag: <0 pulled up, >0 pulled down
     @Published var geo: NotchGeometry?
     @Published var panelHeight: CGFloat = 120      // measured height of the expanded panel
     @Published var focusToken = 0                  // bump to focus the composer
@@ -194,6 +232,7 @@ final class NotchController {
             model.geo = g
             if !wantsCompact { goHidden(g) }
         }
+        startMagnet()
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
         t.tolerance = 0.5
         RunLoop.main.add(t, forMode: .common)
@@ -284,15 +323,15 @@ final class NotchController {
         // re-place without animation
         generation += 1
         switch state {
-        case .hidden: place(canvas: idleCanvas(g), shape: hiddenRect(g), animated: false)
-        case .compact: place(canvas: compactRect(g), shape: compactRect(g), animated: false)
+        case .hidden: place(canvas: magnetCanvas(idleCanvas(g)), shape: hiddenRect(g), animated: false)
+        case .compact: place(canvas: magnetCanvas(compactRect(g)), shape: compactRect(g), animated: false)
         case .alert: place(canvas: alertRect(g), shape: alertRect(g), animated: false)
         case .expanded: place(canvas: bigCanvas(g), shape: expandedRect(g), animated: false)
         }
     }
 
     private func goCompact(_ g: NotchGeometry) {
-        go(.compact, to: compactRect(g), finalCanvas: compactRect(g), bottom: 10, ear: 4)
+        go(.compact, to: compactRect(g), finalCanvas: magnetCanvas(compactRect(g)), bottom: 10, ear: 4)
     }
 
     /// Idle: the window stays as an invisible stand-in for the notch (black on the black
@@ -303,23 +342,70 @@ final class NotchController {
     }
 
     private func goHidden(_ g: NotchGeometry) {
-        peeking = false
-        go(.hidden, to: hiddenRect(g), finalCanvas: idleCanvas(g), bottom: 8, ear: 0)
+        go(.hidden, to: hiddenRect(g), finalCanvas: magnetCanvas(idleCanvas(g)), bottom: 8, ear: 0)
     }
 
-    private var peeking = false
+    /// Room around the resting shape for the droplet. Transparent pixels pass clicks
+    /// through to whatever is underneath, so this doesn't block anything.
+    private func magnetCanvas(_ r: NSRect) -> NSRect {
+        NSRect(x: r.minX - 24, y: r.minY - NotchShape.dropRoom, width: r.width + 48, height: r.height + NotchShape.dropRoom)
+    }
 
-    /// Hovering the idle notch: it "breathes" a little to show it can be clicked.
-    func peek(_ on: Bool) {
-        guard state == .hidden, on != peeking, let g = NotchGeometry.current() else { return }
-        peeking = on
-        let base = hiddenRect(g)
-        let grown = g.hasNotch ? base.insetBy(dx: -6, dy: 0).offsetBy(dx: 0, dy: -4).union(base)
-                               : NSRect(x: base.midX - 22, y: base.maxY - 6, width: 44, height: 6)
-        if on {
-            morph(to: grown, finalCanvas: idleCanvas(g).union(grown), bottom: 10, ear: 3, animation: Motion.breathe)
-        } else {
-            morph(to: base, finalCanvas: idleCanvas(g), bottom: 8, ear: 0, animation: Motion.breathe)
+    // MARK: magnetic droplet
+
+    private var mouseMonitors: [Any] = []
+    private var dropActive = false
+
+    private func startMagnet() {
+        let moved: () -> Void = { [weak self] in self?.mouseMoved() }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { _ in moved() }) {
+            mouseMonitors.append(m)
+        }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { e in moved(); return e }) {
+            mouseMonitors.append(m)
+        }
+    }
+
+    /// The bottom edge of the notch reaches toward a nearby cursor like a drop of water:
+    /// the closer you get, the deeper it hangs; it follows you sideways with a liquid lag.
+    private func mouseMoved() {
+        guard state == .hidden || state == .compact, model.mode == state, let g = model.geo else { relaxDrop(); return }
+        let m = NSEvent.mouseLocation
+        let body = shapeGlobal
+        guard body.width > 0, g.screen.contains(m) || m.y >= g.screen.maxY - 1 else { relaxDrop(); return }
+
+        let reach: CGFloat = 70, side: CGFloat = 46
+        let below = body.minY - m.y                                      // > 0 under the shape
+        let outside = max(body.minX + 8 - m.x, 0, m.x - (body.maxX - 8)) // sideways distance past the ends
+        guard below < reach, below > -body.height - 2, outside < side else { relaxDrop(); return }
+
+        let v = below <= 0 ? 1 : 1 - below / reach
+        let h = 1 - outside / side
+        var t = max(0, min(1, v * h))
+        t = t * t * (3 - 2 * t)                                          // smoothstep
+
+        let depth = 3 + 13 * t
+        let width = 26 + 16 * t
+        let x = min(max(m.x, body.minX + 14), body.maxX - 14) - body.minX
+        if !dropActive {
+            dropActive = true
+            var tr = Transaction(); tr.disablesAnimations = true
+            withTransaction(tr) { model.dropX = x }          // appear under the cursor, don't slide in
+        }
+        withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.58)) {
+            model.dropX = x
+            model.dropDepth = depth
+            model.dropWidth = width
+        }
+    }
+
+    private func relaxDrop() {
+        guard dropActive else { return }
+        dropActive = false
+        // let go like water: a quick, slightly wobbly retreat
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.45)) {
+            model.dropDepth = 0
+            model.dropWidth = 20
         }
     }
 
@@ -329,6 +415,7 @@ final class NotchController {
         alertQueue.removeAll()
         model.geo = g
         guard state != .expanded else { focusComposer(); return }
+        model.stretch = 0
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
         panel?.makeKey()
         model.focusToken += 1
@@ -359,6 +446,57 @@ final class NotchController {
     func jumpToNextFinished() {
         guard let next = store.finished.last else { return }   // `finished` is newest first
         store.open(next)
+    }
+
+    // MARK: dragging (it behaves like water)
+
+    /// Resistance when pulling past the resting size: gives a little, then less and less.
+    private func rubber(_ d: CGFloat, limit: CGFloat) -> CGFloat { limit * (1 - exp(-d / (limit * 3))) }
+
+    func dragChanged(_ dy: CGFloat) {
+        switch state {
+        case .expanded:
+            let v = dy < 0 ? dy * 0.92 : rubber(dy, limit: 28)
+            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) { model.stretch = v }
+        case .hidden, .compact:
+            guard dy > 0 else { return }
+            dropActive = true
+            if let w = panel?.mouseLocationOutsideOfEventStream.x, model.dropDepth < 1 {
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { model.dropX = w - model.shape.minX }
+            }
+            withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.7)) {
+                model.dropDepth = min(NotchShape.dropRoom - 1, 4 + rubber(dy, limit: 18))
+                model.dropWidth = 34 + min(dy, 40) * 0.3
+            }
+        case .alert: break
+        }
+    }
+
+    func dragEnded(_ dy: CGFloat, predicted: CGFloat) {
+        switch state {
+        case .expanded:
+            if dy < -50 || predicted < -140 {
+                // let it go: keep the pulled-up size as the starting point and close from there
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) {
+                    model.shape.size.height = max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
+                    model.stretch = 0
+                }
+                collapse()
+            } else {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.64)) { model.stretch = 0 }
+            }
+        case .hidden, .compact:
+            if dy > 30 || predicted > 90 {
+                dropActive = false
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { model.dropDepth = 0 }
+                expand()
+            } else {
+                relaxDrop()
+            }
+        case .alert: break
+        }
     }
 
     // MARK: alerts
@@ -426,6 +564,7 @@ final class NotchController {
     private func setCanvas(_ r: NSRect) {
         canvasRect = r
         model.canvas = r.size
+        if let g = model.geo, !g.hasNotch { model.idleHit = local(idleCanvas(g)) } else { model.idleHit = .zero }
         ensurePanel().setFrame(r, display: true)
     }
 
@@ -452,6 +591,7 @@ final class NotchController {
         }
         state = mode
         modeGeneration += 1
+        if mode != .hidden && mode != .compact { dropActive = false; model.dropDepth = 0 }
         let gen = modeGeneration
         let from = shapeGlobal
         let growing = from == .zero || target.width * target.height > from.width * from.height + 1
@@ -563,13 +703,13 @@ struct NotchRootView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if model.mode == .hidden {
-                // idle: clicking the notch (or the middle of the menu bar) opens the panel
+            if model.mode == .hidden, model.idleHit.width > 0 {
+                // no notch: an invisible strip in the middle of the menu bar opens the panel
                 Color.black.opacity(0.02)
+                    .frame(width: model.idleHit.width, height: model.idleHit.height)
                     .contentShape(Rectangle())
                     .onTapGesture { NotchController.shared.expand() }
-                    .onHover { NotchController.shared.peek($0) }
-                    .help("Claude · ⌃⌥Space")
+                    .offset(x: model.idleHit.minX, y: model.idleHit.minY)
             }
             if model.mode == .expanded {
                 // empty area around the open panel: a click here closes it
@@ -578,24 +718,40 @@ struct NotchRootView: View {
                     .onTapGesture { NotchController.shared.collapse() }
             }
 
-            NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY)
+            shape
                 .fill(Color.black)
-                .frame(width: model.shape.width, height: model.shape.height)
-                .offset(x: model.shape.minX, y: model.shape.minY)
+                .frame(width: stretchedWidth, height: stretchedHeight + NotchShape.dropRoom)
+                .contentShape(shape)
+                .onTapGesture { NotchController.shared.expand() }
+                .notchDrag()
+                .offset(x: model.shape.minX - (stretchedWidth - model.shape.width) / 2, y: model.shape.minY)
 
             content
                 .frame(width: model.content.width, height: model.content.height, alignment: .top)
-                .opacity(model.contentShown ? 1 : 0)
+                .opacity(model.contentShown ? Double(max(0, 1 + model.stretch / 110)) : 0)
                 .blur(radius: model.contentShown ? 0 : 5)
                 .scaleEffect(model.contentShown ? 1 : 0.96, anchor: .top)
                 .mask(alignment: .topLeading) {
-                    NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY)
-                        .frame(width: model.shape.width, height: model.shape.height)
-                        .offset(x: model.shape.minX - model.content.minX, y: model.shape.minY - model.content.minY)
+                    shape
+                        .frame(width: stretchedWidth, height: stretchedHeight + NotchShape.dropRoom)
+                        .offset(x: model.shape.minX - (stretchedWidth - model.shape.width) / 2 - model.content.minX,
+                                y: model.shape.minY - model.content.minY)
                 }
                 .offset(x: model.content.minX, y: model.content.minY)
         }
         .frame(width: model.canvas.width, height: model.canvas.height, alignment: .topLeading)
+    }
+
+    /// While dragged the body follows the finger; pulled down it also widens a touch,
+    /// like a drop of water getting heavier.
+    private var stretchedHeight: CGFloat {
+        max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
+    }
+    private var stretchedWidth: CGFloat { model.shape.width + max(0, model.stretch) * 0.35 }
+
+    private var shape: NotchShape {
+        NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY,
+                   dropX: model.dropX, dropDepth: model.dropDepth, dropWidth: model.dropWidth)
     }
 
     @ViewBuilder private var content: some View {
@@ -611,6 +767,16 @@ struct NotchRootView: View {
                 PanelView(model: model, geo: g)
             }
         }
+    }
+}
+
+extension View {
+    /// Drag to open / close / stretch the notch.
+    func notchDrag() -> some View {
+        gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { NotchController.shared.dragChanged($0.translation.height) }
+            .onEnded { NotchController.shared.dragEnded($0.translation.height,
+                                                          predicted: $0.predictedEndTranslation.height) })
     }
 }
 
@@ -648,6 +814,7 @@ struct CompactView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture { NotchController.shared.expand() }
+        .notchDrag()
         .brightness(hover ? 0.12 : 0)
         .onHover { hover = $0 }
         .animation(.spring(duration: 0.3), value: running)
@@ -659,22 +826,17 @@ struct CompactView: View {
 struct RingCount: View {
     let count: Int
     var waiting = false
-    @State private var spin = false
 
     var body: some View {
         ZStack {
             Circle().stroke(Color.white.opacity(0.18), lineWidth: 1.6)
-            Circle().trim(from: 0, to: 0.3)
-                .stroke(waiting ? Color.pink : Color.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                .rotationEffect(.degrees(spin ? 360 : 0))
-                .animation(.linear(duration: 1.1).repeatForever(autoreverses: false), value: spin)
+            ArcSpinner(color: waiting ? .systemPink : .white, lineWidth: 1.6, period: 1.1)
             Text("\(count)")
                 .font(.system(size: count > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
                 .foregroundStyle(waiting ? Color.pink : Color.white)
                 .contentTransition(.numericText())
         }
         .frame(width: 18, height: 18)
-        .onAppear { spin = true }
     }
 }
 
@@ -682,17 +844,76 @@ struct RingCount: View {
 struct SpinnerRing: View {
     var color: Color = .white
     var size: CGFloat = 12
-    @State private var spin = false
+
     var body: some View {
         ZStack {
             Circle().stroke(color.opacity(0.2), lineWidth: 1.5)
-            Circle().trim(from: 0, to: 0.3)
-                .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                .rotationEffect(.degrees(spin ? 360 : 0))
-                .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: spin)
+            ArcSpinner(color: NSColor(color), lineWidth: 1.5, period: 1.0)
         }
         .frame(width: size, height: size)
-        .onAppear { spin = true }
+    }
+}
+
+/// The rotating arc, driven by Core Animation on the render server: it keeps a steady
+/// spin no matter what SwiftUI animations run around it, and costs almost nothing.
+struct ArcSpinner: NSViewRepresentable {
+    var color: NSColor
+    var lineWidth: CGFloat
+    var period: CFTimeInterval
+
+    final class SpinnerView: NSView {
+        let arc = CAShapeLayer()
+        var period: CFTimeInterval = 1
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.addSublayer(arc)
+            arc.fillColor = nil
+            arc.lineCap = .round
+            arc.strokeStart = 0
+            arc.strokeEnd = 0.3
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            arc.frame = bounds
+            let inset = arc.lineWidth / 2
+            arc.path = CGPath(ellipseIn: bounds.insetBy(dx: inset, dy: inset), transform: nil)
+            CATransaction.commit()
+            spin()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            spin()
+        }
+
+        func spin() {
+            guard window != nil else { return }
+            if arc.animation(forKey: "spin") != nil { return }
+            let a = CABasicAnimation(keyPath: "transform.rotation.z")
+            a.fromValue = 0
+            a.toValue = -2 * Double.pi            // clockwise on screen
+            a.duration = period
+            a.repeatCount = .infinity
+            a.isRemovedOnCompletion = false
+            arc.add(a, forKey: "spin")
+        }
+    }
+
+    func makeNSView(context: Context) -> SpinnerView {
+        let v = SpinnerView(frame: .zero)
+        v.period = period
+        return v
+    }
+
+    func updateNSView(_ v: SpinnerView, context: Context) {
+        v.arc.strokeColor = color.cgColor
+        v.arc.lineWidth = lineWidth
+        if v.period != period { v.period = period; v.arc.removeAnimation(forKey: "spin"); v.spin() }
     }
 }
 
@@ -802,6 +1023,7 @@ struct PanelView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { NotchController.shared.collapse() }
+                .notchDrag()
             SettingsMenu(hooksInstalled: $hooksInstalled)
         }
         .frame(height: geo.notch.height)
