@@ -99,20 +99,21 @@ struct NotchShape: Shape {
         p.addLine(to: CGPoint(x: r.minX + e, y: r.maxY - b))
         p.addQuadCurve(to: CGPoint(x: r.minX + e + b, y: r.maxY), control: CGPoint(x: r.minX + e, y: r.maxY))
 
-        // droplet: a soft bell on the bottom edge, narrow neck, round tip
+        // droplet: a smooth bell (gaussian) sag that can sit anywhere along the bottom edge,
+        // fading out softly before the corners
         let flatL = r.minX + e + b, flatR = r.maxX - e - b
         let depth = min(dropDepth, Self.dropRoom - 1)
-        let w = min(dropWidth, max(0, flatR - flatL))
-        if depth > 0.4, w > 8 {
-            let cx = min(max(dropX, flatL + w / 2), flatR - w / 2)
-            let y = r.maxY
-            p.addLine(to: CGPoint(x: cx - w / 2, y: y))
-            p.addCurve(to: CGPoint(x: cx, y: y + depth),
-                       control1: CGPoint(x: cx - w * 0.3, y: y),
-                       control2: CGPoint(x: cx - w * 0.2, y: y + depth))
-            p.addCurve(to: CGPoint(x: cx + w / 2, y: y),
-                       control1: CGPoint(x: cx + w * 0.2, y: y + depth),
-                       control2: CGPoint(x: cx + w * 0.3, y: y))
+        if depth > 0.3, flatR - flatL > 8 {
+            let sigma = max(12, dropWidth / 2.6)
+            let span = flatR - flatL
+            let n = max(16, Int(span / 4))
+            for i in 0...n {
+                let x = flatL + span * CGFloat(i) / CGFloat(n)
+                let g = exp(-pow((x - dropX) / sigma, 2))
+                var edge = min(1, (x - flatL) / 14, (flatR - x) / 14)
+                edge = edge * edge * (3 - 2 * edge)
+                p.addLine(to: CGPoint(x: x, y: r.maxY + depth * g * edge))
+            }
         }
 
         p.addLine(to: CGPoint(x: flatR, y: r.maxY))
@@ -375,7 +376,7 @@ final class NotchController {
         let body = shapeGlobal
         guard body.width > 0, g.screen.contains(m) || m.y >= g.screen.maxY - 1 else { relaxDrop(); return }
 
-        let reach: CGFloat = 70, side: CGFloat = 46
+        let reach: CGFloat = 110, side: CGFloat = 70
         let below = body.minY - m.y                                      // > 0 under the shape
         let outside = max(body.minX + 8 - m.x, 0, m.x - (body.maxX - 8)) // sideways distance past the ends
         guard below < reach, below > -body.height - 2, outside < side else { relaxDrop(); return }
@@ -385,9 +386,9 @@ final class NotchController {
         var t = max(0, min(1, v * h))
         t = t * t * (3 - 2 * t)                                          // smoothstep
 
-        let depth = 1.5 + 5 * t                        // barely there: felt more than seen
-        let width = 150 + 110 * t                      // broad, the whole underside sags a little
-        let x = min(max(m.x, body.minX + 14), body.maxX - 14) - body.minX
+        let depth = 2 + 7 * t                          // subtle, deeper as you come close
+        let width = 110 + 90 * t                       // broad sag centred under the cursor
+        let x = min(max(m.x, body.minX + 10), body.maxX - 10) - body.minX
         if !dropActive {
             dropActive = true
             var tr = Transaction(); tr.disablesAnimations = true
@@ -474,7 +475,7 @@ final class NotchController {
             }
             withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.7)) {
                 model.dropDepth = min(NotchShape.dropRoom - 1, 2 + rubber(dy, limit: 14))
-                model.dropWidth = 200 + min(dy, 60)
+                model.dropWidth = 130 + min(dy, 60)
             }
         case .alert: break
         }
@@ -533,8 +534,8 @@ final class NotchController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self, case .alert = self.state else { return }
             var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) { self.model.dropX = x; self.model.dropWidth = 220 }
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) { self.model.dropDepth = 6 }
+            withTransaction(t) { self.model.dropX = x; self.model.dropWidth = 160 }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) { self.model.dropDepth = 8 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
                 guard let self, case .alert = self.state else { return }
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.42)) { self.model.dropDepth = 0 }
