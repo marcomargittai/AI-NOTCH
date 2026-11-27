@@ -71,8 +71,14 @@ struct NotchShape: Shape {
     var dropDepth: CGFloat = 0      // how far it hangs below the body
     var dropWidth: CGFloat = 180
 
+    /// Closed notch (hidden / compact): draw the whole bottom edge as one smooth liquid
+    /// curve, so the drop can also spill out beside the notch, glued to it.
+    var liquid = false
+
     /// Extra height the view reserves below the body for the droplet.
     static let dropRoom: CGFloat = 22
+    /// How far beside the body the drop can reach.
+    static let sideReach: CGFloat = 130
 
     var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat>,
                                        AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat>> {
@@ -89,6 +95,7 @@ struct NotchShape: Shape {
     func path(in full: CGRect) -> Path {
         // the body is the rect minus the room reserved for the droplet
         let r = CGRect(x: full.minX, y: full.minY, width: full.width, height: max(0, full.height - Self.dropRoom))
+        if liquid && dropDepth > 0.3 && r.width > 20 { return liquidPath(r) }
         let y0 = r.minY + max(0, min(earY, r.height / 2))
         let e = max(0, min(earRadius, r.width / 4, (r.maxY - y0) / 2))
         let b = max(0, min(bottomRadius, r.maxY - y0 - e, (r.width - 2 * e) / 2))
@@ -134,6 +141,55 @@ struct NotchShape: Shape {
         p.addLine(to: CGPoint(x: r.maxX - e, y: y0 + e))
         p.addQuadCurve(to: CGPoint(x: r.maxX, y: y0), control: CGPoint(x: r.maxX - e, y: y0))
         p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        p.closeSubpath()
+        return p
+    }
+
+    /// The closed notch with the drop, as one height profile hanging from the top edge:
+    /// the body's sides are soft S-curves, the drop is a broad plateau that can sit under
+    /// the notch or beside it, and the two are joined with a smooth union (a rounded fillet),
+    /// so there is no corner anywhere — it reads as one piece of liquid.
+    private func liquidPath(_ r: CGRect) -> Path {
+        let L = r.minX, R = r.maxX, H = r.height
+        let soft = max(10, min(earRadius + bottomRadius + 6, r.width / 3))   // width of each side's S-curve
+        func smoother(_ u: CGFloat) -> CGFloat {
+            let s = min(1, max(0, u)); return s * s * s * (s * (s * 6 - 15) + 10)
+        }
+        func body(_ x: CGFloat) -> CGFloat { H * min(smoother((x - L) / soft), smoother((R - x) / soft)) }
+
+        let depth = min(dropDepth, Self.dropRoom - 1)
+        let reach = Self.sideReach
+        let cx = min(max(dropX, L - reach), R + reach)
+        let outside = max(0, L - cx, cx - R)
+        let out = min(1, outside / reach)
+        // under the notch it hangs below the body; beside it, it is a smaller blob from the top edge
+        let amp = (H + depth) * (1 - 0.5 * out * out)
+        let half = max(24, dropWidth / 2 * (1 - 0.25 * out))
+        let plateau: CGFloat = 0.3
+        func drop(_ x: CGFloat) -> CGFloat {
+            let u = abs(x - cx) / half
+            if u >= 1 { return 0 }
+            if u <= plateau { return amp }
+            return amp * (1 - smoother((u - plateau) / (1 - plateau)))
+        }
+        // smooth maximum: where body and drop meet, the joint is rounded over about k points
+        let k: CGFloat = 14
+        func profile(_ x: CGFloat) -> CGFloat {
+            let a = body(x), b = drop(x)
+            let h = max(k - abs(a - b), 0) / k
+            return max(a, b) + h * h * k / 4
+        }
+
+        let x0 = min(L, cx - half) - 1, x1 = max(R, cx + half) + 1
+        var p = Path()
+        p.move(to: CGPoint(x: x0, y: r.minY))
+        var x = x0
+        while x < x1 {
+            p.addLine(to: CGPoint(x: x, y: r.minY + profile(x)))
+            x += 1.5
+        }
+        p.addLine(to: CGPoint(x: x1, y: r.minY + profile(x1)))
+        p.addLine(to: CGPoint(x: x1, y: r.minY))
         p.closeSubpath()
         return p
     }
@@ -403,7 +459,8 @@ final class NotchController {
     /// Room around the resting shape for the droplet. Transparent pixels pass clicks
     /// through to whatever is underneath, so this doesn't block anything.
     private func magnetCanvas(_ r: NSRect) -> NSRect {
-        NSRect(x: r.minX - 40, y: r.minY - NotchShape.dropRoom, width: r.width + 80, height: r.height + NotchShape.dropRoom)
+        let side = NotchShape.sideReach + 40
+        return NSRect(x: r.minX - side, y: r.minY - NotchShape.dropRoom, width: r.width + side * 2, height: r.height + NotchShape.dropRoom)
     }
 
     // MARK: magnetic droplet
@@ -441,7 +498,7 @@ final class NotchController {
         let body = shapeGlobal
         guard body.width > 0, g.screen.contains(m) || m.y >= g.screen.maxY - 1 else { relaxDrop(); return }
 
-        let reach: CGFloat = 130, side: CGFloat = 80
+        let reach: CGFloat = 130, side: CGFloat = NotchShape.sideReach + 90
         let below = body.minY - m.y                                      // > 0 under the shape
         let outside = max(body.minX + 8 - m.x, 0, m.x - (body.maxX - 8)) // sideways distance past the ends
         guard below < reach, below > -body.height - 2, outside < side else { relaxDrop(); return }
@@ -453,7 +510,8 @@ final class NotchController {
 
         let depth = 3 + 10 * t                         // visible, deeper as you come close
         let width = 180 + 130 * t                      // a broad belly centred under the cursor
-        let x = min(max(m.x, body.minX + 10), body.maxX - 10) - body.minX
+        // under the notch it follows you exactly; beside it, it reaches out toward you
+        let x = min(max(m.x, body.minX - NotchShape.sideReach), body.maxX + NotchShape.sideReach) - body.minX
         if !dropActive {
             dropActive = true
             var tr = Transaction(); tr.disablesAnimations = true
@@ -928,7 +986,8 @@ struct NotchRootView: View {
 
     private var shape: NotchShape {
         NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY,
-                   dropX: model.dropX, dropDepth: model.dropDepth, dropWidth: model.dropWidth)
+                   dropX: model.dropX, dropDepth: model.dropDepth, dropWidth: model.dropWidth,
+                   liquid: model.mode == .hidden || model.mode == .compact)
     }
 
     @ViewBuilder private var content: some View {
@@ -981,10 +1040,10 @@ struct CompactView: View {
         HStack(spacing: 0) {
             if geo.hasNotch { Color.clear.frame(width: earInset + geo.notch.width) }
             HStack(spacing: 8) {
-                // one glyph that is the spinning ring while chats run and contracts into the
-                // badge dot when the last one finishes
+                // one badge: the spinning ring while chats run; when the last one finishes the
+                // arc closes into a full white circle with the number of finished chats inside
                 if running > 0 || store.unseenCount > 0 {
-                    RingDot(count: running, waiting: store.isWaiting, dot: running == 0, dotColor: dotColor)
+                    RingBadge(count: running > 0 ? running : store.unseenCount, waiting: store.isWaiting, done: running == 0)
                         .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -994,13 +1053,12 @@ struct CompactView: View {
                                            : "Show your chats")
                 }
                 if running > 0 && store.unseenCount > 0 {
-                    Circle().fill(dotColor)
-                        .frame(width: 8, height: 8)
+                    RingBadge(count: store.unseenCount, done: true)
                         .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
                         .onTapGesture { NotchController.shared.jumpToNextFinished() }
                         .help(store.unseenCount == 1 ? "Open the finished chat" : "Open the next finished chat")
-                        .transition(.scale(scale: 0.2).combined(with: .opacity))
+                        .transition(.scale(scale: 0.3).combined(with: .opacity))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1014,59 +1072,36 @@ struct CompactView: View {
         .animation(.spring(duration: 0.3), value: running)
         .animation(.spring(duration: 0.3), value: store.unseenCount)
     }
-
-    private var dotColor: Color { store.subtleFinish ? .white : Color(nsColor: .systemRed) }
 }
 
-/// The ring with the running count, which can contract into a solid badge dot:
-/// the ring shrinks while its stroke thickens inward until it is filled, with a small pop.
-struct RingDot: View {
+/// The ring badge. Running: a faint track with a spinning arc and the running count.
+/// Done: the arc sweeps closed into a full white circle around the number of finished chats.
+struct RingBadge: View {
     let count: Int
     var waiting = false
-    var dot: Bool
-    var dotColor: Color
-    @State private var shownCount = 1
+    var done: Bool
+    @State private var shown = 1
 
     var body: some View {
-        let t: CGFloat = dot ? 1 : 0
         ZStack {
-            Annulus(t: t)
-                .fill(dot ? dotColor : Color.white.opacity(0.18), style: FillStyle(eoFill: true))
+            Circle().stroke(Color.white.opacity(0.18), lineWidth: 1.6)
             ArcSpinner(color: waiting ? .systemPink : .white, lineWidth: 1.6, period: 1.1)
-                .frame(width: 18, height: 18)
-                .opacity(dot ? 0 : 1)
-                .scaleEffect(dot ? 0.35 : 1)
-                .rotationEffect(.degrees(dot ? 200 : 0))
-            Text("\(shownCount)")
-                .font(.system(size: shownCount > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(waiting ? Color.pink : Color.white)
+                .opacity(done ? 0 : 1)
+            Circle()
+                .trim(from: 0, to: done ? 1 : 0.001)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .opacity(done ? 1 : 0)
+            Text("\(shown)")
+                .font(.system(size: shown > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
+                .foregroundStyle(waiting && !done ? Color.pink : Color.white)
                 .contentTransition(.numericText())
-                .opacity(dot ? 0 : 1)
-                .scaleEffect(dot ? 0.4 : 1)
         }
         .frame(width: 18, height: 18)
-        .animation(.spring(response: 0.55, dampingFraction: 0.58), value: dot)
-        .animation(.easeInOut(duration: 0.35), value: dotColor)
-        .onAppear { if count > 0 { shownCount = count } }
-        .onChange(of: count) { _, c in if c > 0 { withAnimation(.spring(duration: 0.3)) { shownCount = c } } }
-    }
-}
-
-/// A ring (t = 0) that becomes a filled dot (t = 1): outer edge shrinks, inner hole closes.
-struct Annulus: Shape {
-    var t: CGFloat
-    var animatableData: CGFloat { get { t } set { t = newValue } }
-
-    func path(in rect: CGRect) -> Path {
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        let outer = 9 + (4 - 9) * t                    // 18 pt ring → 8 pt dot
-        let inner = max(0, 7.4 * (1 - t * 1.35))       // the hole closes a little early: a solid landing
-        var p = Path()
-        p.addEllipse(in: CGRect(x: c.x - outer, y: c.y - outer, width: outer * 2, height: outer * 2))
-        if inner > 0.05 {
-            p.addEllipse(in: CGRect(x: c.x - inner, y: c.y - inner, width: inner * 2, height: inner * 2))
-        }
-        return p
+        .scaleEffect(done ? 1 : 0.94)
+        .animation(.spring(response: 0.6, dampingFraction: 0.62), value: done)
+        .onAppear { shown = max(1, count) }
+        .onChange(of: count) { _, c in withAnimation(.spring(duration: 0.3)) { shown = max(1, c) } }
     }
 }
 
@@ -1321,7 +1356,7 @@ struct SettingsMenu: View {
         Menu {
             Picker("When a Chat Finishes", selection: $store.subtleFinish) {
                 Text("Show a Banner").tag(false)
-                Text("Just a White Dot").tag(true)
+                Text("Just the Badge").tag(true)
             }
             .pickerStyle(.inline)
             Divider()
@@ -1438,7 +1473,7 @@ struct RunRow: View {
             } else if run.seen {
                 Image(systemName: "checkmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white.opacity(0.35))
             } else {
-                Circle().fill(Color(nsColor: .systemRed)).frame(width: 8, height: 8)
+                Circle().fill(Color.white.opacity(0.9)).frame(width: 7, height: 7)
             }
         }
     }

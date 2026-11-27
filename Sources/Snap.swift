@@ -122,6 +122,7 @@ final class SnapController {
                 let image = try await Self.capture(rect, on: screen)
                 guard gen == self.generation, NotchController.shared.isExpanded else { return }
                 Self.playShutter()
+                Self.copyToClipboard(image)
                 let target = NotchController.shared.composerDropPoint()
                 self.window?.snapView.flyAway(image: image, from: rect, to: target) {
                     QuickChat.shared.attach(image)
@@ -157,6 +158,13 @@ final class SnapController {
         cfg.showsCursor = false
         cfg.captureResolution = .best
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+    }
+
+    /// The shot also goes on the clipboard, like ⌃⇧⌘4.
+    private static func copyToClipboard(_ image: CGImage) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))])
     }
 
     private static let shutter: NSSound? = {
