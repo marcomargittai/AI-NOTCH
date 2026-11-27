@@ -118,7 +118,7 @@ final class TranscriptLoader: ObservableObject {
 // MARK: - Full view
 
 struct FullChatView: View {
-    @ObservedObject var model: NotchModel
+    let model: NotchModel                    // not observed: see ComposerFocus
     @ObservedObject var store = RunStore.shared
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var history = TranscriptLoader.shared
@@ -139,7 +139,12 @@ struct FullChatView: View {
         }
         .padding(.bottom, 22)
         .background(DragSurface())
-        .onAppear { TranscriptLoader.shared.follow(chat.target); TranscriptLoader.shared.start() }
+        .onAppear {
+            // let the opening animation run first, then load (parsing mid-animation dropped frames)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+                TranscriptLoader.shared.follow(chat.target); TranscriptLoader.shared.start()
+            }
+        }
         .onDisappear { TranscriptLoader.shared.stop() }
         .onChange(of: chat.target?.id) { _, _ in TranscriptLoader.shared.follow(chat.target) }
     }

@@ -221,7 +221,12 @@ final class NotchModel: ObservableObject {
     @Published var dragX: CGFloat = 0              // live drag sideways
     @Published var geo: NotchGeometry?
     @Published var panelHeight: CGFloat = 120      // measured height of the expanded panel
-    @Published var focusToken = 0                  // bump to focus the composer
+    /// Bump to focus the composer. Lives in its own small object: the chat views only need
+    /// this, and watching the whole model made them rebuild on every animation/drag step.
+    var focusToken: Int {
+        get { ComposerFocus.shared.token }
+        set { ComposerFocus.shared.token = newValue }
+    }
     @Published var contentShown = false
     /// The size the shape is heading to when you drag it up (the panel from the big chat,
     /// the notch from the panel): it narrows toward it as you pull.
@@ -238,6 +243,11 @@ final class NotchModel: ObservableObject {
         }
         return w + max(0, stretch) * 0.35 + abs(dragX) * 0.12
     }
+}
+
+final class ComposerFocus: ObservableObject {
+    static let shared = ComposerFocus()
+    @Published var token = 0
 }
 
 /// Lets the chat box glide between the panel and the big chat.
@@ -1233,19 +1243,21 @@ struct NotchRootView: View {
                 .notchDrag()
                 .offset(x: shapeX, y: model.shape.minY)
 
-            content
-                .frame(width: model.content.width, height: model.content.height, alignment: .top)
-                .opacity(model.contentShown ? Double(max(0, 1 + model.stretch / 110)) : 0)
-                .blur(radius: model.contentShown ? 0 : 5)
-                .scaleEffect(model.contentShown ? 1 : 0.96, anchor: .top)
-                .mask(alignment: .topLeading) {
-                    // the mask stays glued to the shape while the content shifts inside it
-                    shape
-                        .frame(width: stretchedWidth, height: stretchedHeight + NotchShape.dropRoom)
-                        .offset(x: shapeX - model.content.minX - contentShift.width,
-                                y: model.shape.minY - model.content.minY - contentShift.height)
-                }
-                .offset(x: model.content.minX + contentShift.width, y: model.content.minY + contentShift.height)
+            // The content sits in a box that is exactly the (animated) shape, clipped with a plain
+            // bottom-rounded rectangle. (Masking with the custom notch shape and blurring the
+            // content cost an extra full render pass every frame: that was the stutter.)
+            ZStack(alignment: .topLeading) {
+                content
+                    .frame(width: model.content.width, height: model.content.height, alignment: .top)
+                    .opacity(model.contentShown ? Double(max(0, 1 + model.stretch / 110)) : 0)
+                    .scaleEffect(model.contentShown ? 1 : 0.97, anchor: .top)
+                    .offset(x: model.content.minX + contentShift.width - shapeX,
+                            y: model.content.minY + contentShift.height - model.shape.minY)
+            }
+            .frame(width: stretchedWidth, height: stretchedHeight, alignment: .topLeading)
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: max(0, model.bottomRadius - 2),
+                                              bottomTrailingRadius: max(0, model.bottomRadius - 2), style: .continuous))
+            .offset(x: shapeX, y: model.shape.minY)
         }
         .frame(width: model.canvas.width, height: model.canvas.height, alignment: .topLeading)
     }
@@ -1595,7 +1607,7 @@ private struct PanelHeightKey: PreferenceKey {
 }
 
 struct PanelView: View {
-    @ObservedObject var model: NotchModel
+    let model: NotchModel                    // not observed: see ComposerFocus
     @ObservedObject var store = RunStore.shared
     @ObservedObject var chat = QuickChat.shared
     let geo: NotchGeometry
@@ -1919,7 +1931,8 @@ struct ConversationView: View {
 // MARK: composer
 
 struct Composer: View {
-    @ObservedObject var model: NotchModel
+    let model: NotchModel                    // not observed: see ComposerFocus
+    @ObservedObject private var focus = ComposerFocus.shared
     @Environment(\.composerSpace) private var space
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var store = RunStore.shared
@@ -1959,7 +1972,7 @@ struct Composer: View {
             .animation(.spring(response: 0.32, dampingFraction: 0.78), value: chat.attachments)
         }
         .modifier(GlideBetweenViews(space: space))
-        .onChange(of: model.focusToken) { _, _ in
+        .onChange(of: focus.token) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
         }
         .onAppear {
