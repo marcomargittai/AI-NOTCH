@@ -1,0 +1,75 @@
+# Claude Runs
+
+A tiny macOS companion for [Claude Code](https://claude.com/claude-code) that lives in your MacBook's notch.
+
+- **See what's working.** While Claude is working, a small wing appears to the right of the notch: a spinning ring with the number of running chats inside it.
+- **Know when it's done.** When a chat finishes, the notch briefly grows into a "✓ *chat name* finished" alert. A red dot stays until you've actually opened that chat.
+- **Jump straight there.** Click the red dot to go to the oldest finished chat you haven't seen. Click again for the next one.
+- **Ask Claude from anywhere.** Click the notch (or press **⌃⌥Space**) and it grows into a panel with an *Ask Claude…* box. Claude answers right there in the project you pick, without opening a window. Follow-ups continue the same conversation, and *Continue in Terminal* hands it to a full session.
+- **Stays out of the way.** It doesn't notify you about a chat you're already looking at, and it works in full-screen apps.
+
+Works with chats in the Claude desktop app (Code tab) and with `claude` in any terminal.
+
+## Requirements
+
+- macOS 14 Sonoma or later (Apple silicon)
+- Claude Code: the Claude desktop app, or the `claude` CLI
+- Xcode command line tools to build (`xcode-select --install`)
+
+## Build and run
+
+```bash
+./build.sh
+cp -R "Claude Runs.app" ~/Applications/
+open ~/Applications/"Claude Runs.app"
+```
+
+On first launch the panel opens and offers **Connect to Claude Code**. This installs a small hook script to `~/.claude/menubar/hook.sh` and registers it in `~/.claude/settings.json` (a backup is written next to it as `settings.json.claude-runs-backup`). Turn on **Open at Login** from the **…** menu in the panel.
+
+## How it works
+
+```
+Claude Code ──hooks──▶ ~/.claude/menubar/hook.sh ──▶ ~/.claude/menubar/sessions/<session>.jsonl
+                                                               │
+                                              Claude Runs tails these files
+```
+
+| Hook | What the app does with it |
+| --- | --- |
+| `UserPromptSubmit` | chat starts running |
+| `PreToolUse` / `PostToolUse` | still working; leaves "waiting for permission" |
+| `Notification` (permission prompt) | chat needs your OK |
+| `Stop` / `StopFailure` | chat finished, or failed |
+| `SessionEnd` | chat closed |
+
+All hooks except `SessionEnd` run with `"async": true`, so they never slow Claude down.
+
+- **No stuck spinners.** A chat stops counting as running when its Claude Code process exits, or when its transcript ends with an interrupt (you pressed Esc), even if no `Stop` hook fired.
+- **"Seen" detection.** For Claude desktop chats the app reads `lastFocusedAt` from the app's own session records (`~/Library/Application Support/Claude/claude-code-sessions`). Terminal chats count as seen when you switch to that terminal.
+- **Quick chat** runs the Claude Code CLI headless (`claude -p --output-format stream-json --resume …`) in the chosen folder, using your login shell's `PATH`. It uses the CLI bundled with the Claude desktop app if there is one.
+
+## Privacy
+
+Everything stays on your Mac, and the app makes no network requests of its own. The hook logs store each event's prompt, working folder and transcript path, never tool inputs or outputs. Logs older than 24 hours are deleted.
+
+## Notches and Macs without one
+
+All sizes come from the screen's real notch (`NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea`), so any notch size works. Without a notch, the same shape hangs from the middle of the menu bar. To try other shapes on your own Mac:
+
+```bash
+open ~/Applications/"Claude Runs.app" --args --simulate-notch=none   # or small, large
+```
+
+## Debugging
+
+```bash
+CLAUDE_RUNS_DEBUG=1 ~/Applications/"Claude Runs.app"/Contents/MacOS/ClaudeRuns
+```
+
+## Disclaimer
+
+Community project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
+
+## License
+
+MIT
