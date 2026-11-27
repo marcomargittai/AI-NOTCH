@@ -109,6 +109,12 @@ final class NotchModel: ObservableObject {
 
 // MARK: - Window
 
+/// Clicks work on the very first try, even while another app is in front
+/// (by default the first click on an inactive window is swallowed).
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -384,7 +390,7 @@ final class NotchController {
         p.hidesOnDeactivate = false
         p.isMovable = false
         p.becomesKeyOnlyIfNeeded = false
-        p.contentView = NSHostingView(rootView: NotchRootView(model: model).environment(\.colorScheme, .dark))
+        p.contentView = FirstClickHostingView(rootView: NotchRootView(model: model).environment(\.colorScheme, .dark))
         panel = p
         return p
     }
@@ -488,7 +494,7 @@ struct NotchRootView: View {
         ZStack(alignment: .topLeading) {
             if model.mode == .hidden {
                 // idle: clicking the notch (or the middle of the menu bar) opens the panel
-                Color.black.opacity(0.001)
+                Color.black.opacity(0.02)
                     .contentShape(Rectangle())
                     .onTapGesture { NotchController.shared.expand() }
                     .onHover { NotchController.shared.peek($0) }
@@ -496,7 +502,7 @@ struct NotchRootView: View {
             }
             if model.mode == .expanded {
                 // empty area around the open panel: a click here closes it
-                Color.black.opacity(0.001)
+                Color.black.opacity(0.02)
                     .contentShape(Rectangle())
                     .onTapGesture { NotchController.shared.collapse() }
             }
