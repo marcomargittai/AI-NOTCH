@@ -18,6 +18,7 @@ struct NotchGeometry: Equatable {
     var screen: NSRect        // full screen frame (global)
     var notch: NSRect         // the notch (global, flush with the top); width 0 when there is none
     var hasNotch: Bool
+    var fullScreen = false    // a full-screen app: the strip around the notch is solid black
 
     /// Test switch: `defaults write com.marco.clauderuns simulateNotch none|small|large`
     /// or launch with `--simulate-notch=none|small|large`.
@@ -38,7 +39,7 @@ struct NotchGeometry: Equatable {
             let left = f.minX + l.width, right = f.maxX - r.width
             let h = s.safeAreaInsets.top
             return NotchGeometry(screen: f, notch: NSRect(x: left, y: f.maxY - h, width: right - left, height: h),
-                                 hasNotch: true)
+                                 hasNotch: true, fullScreen: FullScreenSpaces.isFullScreen(s))
         }
         guard let s = NSScreen.main ?? NSScreen.screens.first else { return nil }
         let f = s.frame
@@ -57,29 +58,35 @@ struct NotchGeometry: Equatable {
 
 // MARK: - Shape
 
-/// Flush with the top edge, rounded at the bottom, with small inverted "ears" where it
-/// meets the top of the screen — the way the hardware notch is drawn.
+/// Flush with the top edge, rounded at the bottom, with small inverted "ears" that blend
+/// it into what's above. `earY` moves the ears down: in a full-screen app the black strip
+/// around the notch is part of the background, so the panel should flow out of that strip
+/// (ears at its bottom edge) rather than out of the screen edge.
 struct NotchShape: Shape {
     var bottomRadius: CGFloat
     var earRadius: CGFloat
+    var earY: CGFloat = 0
 
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(bottomRadius, earRadius) }
-        set { bottomRadius = newValue.first; earRadius = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(bottomRadius, earRadius), earY) }
+        set { bottomRadius = newValue.first.first; earRadius = newValue.first.second; earY = newValue.second }
     }
 
     func path(in r: CGRect) -> Path {
-        let e = max(0, min(earRadius, r.width / 4, r.height / 2))
-        let b = max(0, min(bottomRadius, r.height - e, (r.width - 2 * e) / 2))
+        let y0 = r.minY + max(0, min(earY, r.height / 2))
+        let e = max(0, min(earRadius, r.width / 4, (r.maxY - y0) / 2))
+        let b = max(0, min(bottomRadius, r.maxY - y0 - e, (r.width - 2 * e) / 2))
         var p = Path()
         p.move(to: CGPoint(x: r.minX, y: r.minY))
-        p.addQuadCurve(to: CGPoint(x: r.minX + e, y: r.minY + e), control: CGPoint(x: r.minX + e, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX, y: y0))
+        p.addQuadCurve(to: CGPoint(x: r.minX + e, y: y0 + e), control: CGPoint(x: r.minX + e, y: y0))
         p.addLine(to: CGPoint(x: r.minX + e, y: r.maxY - b))
         p.addQuadCurve(to: CGPoint(x: r.minX + e + b, y: r.maxY), control: CGPoint(x: r.minX + e, y: r.maxY))
         p.addLine(to: CGPoint(x: r.maxX - e - b, y: r.maxY))
         p.addQuadCurve(to: CGPoint(x: r.maxX - e, y: r.maxY - b), control: CGPoint(x: r.maxX - e, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.maxX - e, y: r.minY + e))
-        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.maxX - e, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - e, y: y0 + e))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: y0), control: CGPoint(x: r.maxX - e, y: y0))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
         p.closeSubpath()
         return p
     }
@@ -102,9 +109,11 @@ final class NotchModel: ObservableObject {
     @Published var content: CGRect = .zero         // where the content for the current mode lays out
     @Published var bottomRadius: CGFloat = 8
     @Published var earRadius: CGFloat = 0
+    @Published var earY: CGFloat = 0
     @Published var geo: NotchGeometry?
     @Published var panelHeight: CGFloat = 120      // measured height of the expanded panel
     @Published var focusToken = 0                  // bump to focus the composer
+    @Published var contentShown = false
 }
 
 // MARK: - Window
@@ -141,13 +150,29 @@ final class NotchController {
     private var alertWork: DispatchWorkItem?
     private var hoveringAlert = false
 
-    var isExpanded: Bool { model.mode == .expanded }
+    var isExpanded: Bool { state == .expanded }
 
     // sizes
     private let panelWidth: CGFloat = 480
     private let alertWidth: CGFloat = 380
     private let alertBody: CGFloat = 54
-    private let morph = Animation.spring(response: 0.42, dampingFraction: 0.82)
+    /// Motion vocabulary. Growing is quick with a hint of overshoot (it feels alive),
+    /// shrinking is decisive with no bounce, content comes into focus a beat after the shape.
+    private enum Motion {
+        static let grow = Animation.spring(response: 0.34, dampingFraction: 0.76)
+        static let shrink = Animation.spring(response: 0.28, dampingFraction: 0.96)
+        static let resize = Animation.spring(response: 0.3, dampingFraction: 0.9)
+        static let breathe = Animation.spring(response: 0.3, dampingFraction: 0.7)
+        static let contentIn = Animation.spring(response: 0.3, dampingFraction: 0.92)
+        static let contentOut = Animation.easeIn(duration: 0.08)
+        static let contentDelayGrow = 0.07
+        static let contentOutDuration = 0.08
+        static let contentDelayShrink = 0.14
+    }
+
+    /// The mode we're heading to (the view's `model.mode` can lag behind while content fades out).
+    private var state: NotchMode = .hidden
+    private var modeGeneration = 0
 
     func start() {
         store.onAlert = { [weak self] run, kind in self?.showAlert(AlertInfo(run: run, kind: kind)) }
@@ -207,6 +232,9 @@ final class NotchController {
         return clamp(NSRect(x: g.notch.midX - w / 2, y: g.notch.maxY - h, width: w, height: h), g)
     }
 
+    /// Where the panel's ears sit: under the black strip in full screen, else at the top edge.
+    private func stripEarY(_ g: NotchGeometry) -> CGFloat { g.hasNotch && g.fullScreen ? g.notch.height : 0 }
+
     private func expandedWidth(_ g: NotchGeometry) -> CGFloat { max(panelWidth, g.notch.width + 220) + 16 }
 
     private func expandedRect(_ g: NotchGeometry) -> NSRect {
@@ -241,7 +269,7 @@ final class NotchController {
     func refresh() {
         guard let g = NotchGeometry.current() else { return }
         if model.geo != g { model.geo = g }
-        switch model.mode {
+        switch state {
         case .expanded, .alert: return
         case .hidden: if wantsCompact { goCompact(g) }
         case .compact:
@@ -255,7 +283,7 @@ final class NotchController {
         model.geo = g
         // re-place without animation
         generation += 1
-        switch model.mode {
+        switch state {
         case .hidden: place(canvas: idleCanvas(g), shape: hiddenRect(g), animated: false)
         case .compact: place(canvas: compactRect(g), shape: compactRect(g), animated: false)
         case .alert: place(canvas: alertRect(g), shape: alertRect(g), animated: false)
@@ -264,8 +292,7 @@ final class NotchController {
     }
 
     private func goCompact(_ g: NotchGeometry) {
-        model.mode = .compact
-        morph(to: compactRect(g), finalCanvas: compactRect(g), bottom: 10, ear: 4)
+        go(.compact, to: compactRect(g), finalCanvas: compactRect(g), bottom: 10, ear: 4)
     }
 
     /// Idle: the window stays as an invisible stand-in for the notch (black on the black
@@ -276,35 +303,33 @@ final class NotchController {
     }
 
     private func goHidden(_ g: NotchGeometry) {
-        model.mode = .hidden
         peeking = false
-        morph(to: hiddenRect(g), finalCanvas: idleCanvas(g), bottom: 8, ear: 0)
+        go(.hidden, to: hiddenRect(g), finalCanvas: idleCanvas(g), bottom: 8, ear: 0)
     }
 
     private var peeking = false
 
     /// Hovering the idle notch: it "breathes" a little to show it can be clicked.
     func peek(_ on: Bool) {
-        guard model.mode == .hidden, on != peeking, let g = NotchGeometry.current() else { return }
+        guard state == .hidden, on != peeking, let g = NotchGeometry.current() else { return }
         peeking = on
         let base = hiddenRect(g)
         let grown = g.hasNotch ? base.insetBy(dx: -6, dy: 0).offsetBy(dx: 0, dy: -4).union(base)
                                : NSRect(x: base.midX - 22, y: base.maxY - 6, width: 44, height: 6)
         if on {
-            morph(to: grown, finalCanvas: idleCanvas(g).union(grown), bottom: 10, ear: 3)
+            morph(to: grown, finalCanvas: idleCanvas(g).union(grown), bottom: 10, ear: 3, animation: Motion.breathe)
         } else {
-            morph(to: base, finalCanvas: idleCanvas(g), bottom: 8, ear: 0)
+            morph(to: base, finalCanvas: idleCanvas(g), bottom: 8, ear: 0, animation: Motion.breathe)
         }
     }
 
     func expand() {
-        dlog("expand")
         guard let g = NotchGeometry.current() else { return }
         alertWork?.cancel()
         alertQueue.removeAll()
         model.geo = g
-        model.mode = .expanded
-        morph(to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 8)
+        guard state != .expanded else { focusComposer(); return }
+        go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
         panel?.makeKey()
         model.focusToken += 1
         installDismissMonitors()
@@ -312,8 +337,7 @@ final class NotchController {
     }
 
     func collapse() {
-        dlog("collapse from \(Thread.callStackSymbols.dropFirst().prefix(4).joined(separator: " | "))")
-        guard model.mode == .expanded, let g = NotchGeometry.current() else { return }
+        guard state == .expanded, let g = NotchGeometry.current() else { return }
         removeDismissMonitors()
         panel?.resignKey()
         if wantsCompact { goCompact(g) } else { goHidden(g) }
@@ -321,9 +345,14 @@ final class NotchController {
 
     func toggle() { isExpanded ? collapse() : expand() }
 
+    func focusComposer() {
+        panel?.makeKey()
+        model.focusToken += 1
+    }
+
     private func panelHeightChanged() {
-        guard model.mode == .expanded, let g = NotchGeometry.current() else { return }
-        morph(to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 8)
+        guard state == .expanded, let g = NotchGeometry.current() else { return }
+        go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
     }
 
     /// Click on the red dot: go straight to the oldest finished chat you haven't seen.
@@ -335,15 +364,14 @@ final class NotchController {
     // MARK: alerts
 
     func showAlert(_ a: AlertInfo) {
-        guard model.mode != .expanded else { return }          // the open panel already shows it
-        if case .alert = model.mode { alertQueue.append(a); return }
+        guard state != .expanded else { return }          // the open panel already shows it
+        if case .alert = state { alertQueue.append(a); return }
         presentAlert(a)
     }
 
     private func presentAlert(_ a: AlertInfo) {
         guard let g = NotchGeometry.current() else { return }
-        model.mode = .alert(a)
-        morph(to: alertRect(g), finalCanvas: alertRect(g), bottom: 18, ear: 6)
+        go(.alert(a), to: alertRect(g), finalCanvas: alertRect(g), bottom: 18, ear: 10, earY: stripEarY(g))
         scheduleAlertEnd(after: a.kind == .waiting ? 7 : 4.5)
     }
 
@@ -363,7 +391,7 @@ final class NotchController {
     }
 
     func endAlert() {
-        guard case .alert = model.mode else { return }
+        guard case .alert = state else { return }
         hoveringAlert = false
         if !alertQueue.isEmpty { presentAlert(alertQueue.removeFirst()); return }
         guard let g = NotchGeometry.current() else { return }
@@ -411,8 +439,50 @@ final class NotchController {
 
     /// Animate the shape to `target`. The window first grows to fit both the old and the
     /// new shape, and shrinks to `finalCanvas` once the animation is over.
-    private func morph(to target: NSRect, finalCanvas: NSRect?, bottom: CGFloat, ear: CGFloat,
-                       completion: (() -> Void)? = nil) {
+    /// The choreographer: every change of mode goes through here.
+    ///   growing  → content hides instantly, the shape springs open, content comes into focus right after
+    ///   shrinking → content fades out first, then the shape tucks away without bounce
+    ///   same mode → only the shape adjusts (e.g. the panel gets taller)
+    private func go(_ mode: NotchMode, to target: NSRect, finalCanvas: NSRect?, bottom: CGFloat, ear: CGFloat,
+                    earY: CGFloat = 0, completion: (() -> Void)? = nil) {
+        if mode == state && mode == model.mode {
+            morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
+                  animation: Motion.resize, completion: completion)
+            return
+        }
+        state = mode
+        modeGeneration += 1
+        let gen = modeGeneration
+        let from = shapeGlobal
+        let growing = from == .zero || target.width * target.height > from.width * from.height + 1
+
+        if growing || model.mode == .hidden {
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { model.contentShown = false; model.mode = mode }
+            morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
+                  animation: Motion.grow, completion: completion)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentDelayGrow) { [weak self] in
+                guard let self, self.modeGeneration == gen else { return }
+                withAnimation(Motion.contentIn) { self.model.contentShown = true }
+            }
+        } else {
+            withAnimation(Motion.contentOut) { model.contentShown = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentOutDuration) { [weak self] in
+                guard let self, self.modeGeneration == gen else { return }
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { self.model.mode = mode }
+                self.morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
+                           animation: Motion.shrink, completion: completion)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentDelayShrink) { [weak self] in
+                    guard let self, self.modeGeneration == gen else { return }
+                    withAnimation(Motion.contentIn) { self.model.contentShown = true }
+                }
+            }
+        }
+    }
+
+    private func morph(to target: NSRect, finalCanvas: NSRect?, bottom: CGFloat, ear: CGFloat, earY: CGFloat = 0,
+                       animation: Animation, completion: (() -> Void)? = nil) {
         let p = ensurePanel()
         let wasVisible = p.isVisible
         var from = shapeGlobal
@@ -431,15 +501,16 @@ final class NotchController {
 
         shapeGlobal = target
         model.content = local(target)
-        withAnimation(morph) {
+        withAnimation(animation) {
             model.shape = local(target)
             model.bottomRadius = bottom
             model.earRadius = ear
+            model.earY = earY
         }
 
         generation += 1
         let gen = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             guard let self, self.generation == gen else { return }
             if let fc = finalCanvas, fc != self.canvasRect {
                 self.setCanvas(fc)
@@ -507,15 +578,18 @@ struct NotchRootView: View {
                     .onTapGesture { NotchController.shared.collapse() }
             }
 
-            NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius)
+            NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY)
                 .fill(Color.black)
                 .frame(width: model.shape.width, height: model.shape.height)
                 .offset(x: model.shape.minX, y: model.shape.minY)
 
             content
                 .frame(width: model.content.width, height: model.content.height, alignment: .top)
+                .opacity(model.contentShown ? 1 : 0)
+                .blur(radius: model.contentShown ? 0 : 5)
+                .scaleEffect(model.contentShown ? 1 : 0.96, anchor: .top)
                 .mask(alignment: .topLeading) {
-                    NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius)
+                    NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY)
                         .frame(width: model.shape.width, height: model.shape.height)
                         .offset(x: model.shape.minX - model.content.minX, y: model.shape.minY - model.content.minY)
                 }
@@ -531,13 +605,10 @@ struct NotchRootView: View {
                 Color.clear
             case .compact:
                 CompactView(geo: g, earInset: 4)
-                    .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.12)))
             case .alert(let a):
                 AlertView(alert: a, geo: g)
-                    .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.14)))
             case .expanded:
                 PanelView(model: model, geo: g)
-                    .transition(.opacity.animation(.easeOut(duration: 0.22).delay(0.12)))
             }
         }
     }
@@ -723,31 +794,19 @@ struct PanelView: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    /// The row level with the notch: summary on the left, menu on the right.
+    /// The row level with the notch / menu bar: clicking it closes the panel again
+    /// (the same spot that opened it). The menu sits at the right.
     private var topBand: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkle").font(.system(size: 11, weight: .semibold))
-                Text(summary).font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(.white.opacity(0.6))
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Color.clear.frame(width: geo.notch.width + 16)
-
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { NotchController.shared.collapse() }
             SettingsMenu(hooksInstalled: $hooksInstalled)
-                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: geo.notch.height)
-    }
-
-    private var summary: String {
-        let r = store.running.count, f = store.unseenCount
-        if r == 0 && f == 0 { return "Claude" }
-        var parts: [String] = []
-        if r > 0 { parts.append("\(r) running") }
-        if f > 0 { parts.append("\(f) done") }
-        return parts.joined(separator: " · ")
+        .padding(.horizontal, -16)          // reach the panel's edges
+        .padding(.trailing, 12)
     }
 
     private var setupBanner: some View {
@@ -828,32 +887,57 @@ struct RunsList: View {
 
 struct RunRow: View {
     let run: Run
+    @ObservedObject var chat = QuickChat.shared
     @State private var hover = false
 
+    private var selected: Bool { chat.target?.id == run.id }
+
     var body: some View {
-        Button {
-            NotchController.shared.collapse()
-            RunStore.shared.open(run)
-        } label: {
-            HStack(spacing: 11) {
-                indicator.frame(width: 18, height: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(run.headline).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).lineLimit(1)
-                    Text(run.subline).font(.system(size: 11)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
+        HStack(spacing: 6) {
+            Button {
+                NotchController.shared.collapse()
+                RunStore.shared.open(run)
+            } label: {
+                HStack(spacing: 11) {
+                    indicator.frame(width: 18, height: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(run.headline).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+                        Text(run.subline).font(.system(size: 11)).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Text(trailing)
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
                 }
-                Spacer(minLength: 6)
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(trailing)
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.4))
-                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(hover ? 0.08 : 0)))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help("Open this chat")
+
+            // talk to this chat from the box below
+            Button {
+                withAnimation(.spring(duration: 0.25)) {
+                    if selected { chat.clearTarget() } else { chat.select(run) }
+                }
+                NotchController.shared.focusComposer()
+            } label: {
+                ZStack {
+                    Circle().fill(Color.white.opacity(selected ? 0.95 : (hover ? 0.12 : 0.0)))
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(selected ? Color.black : Color.white.opacity(hover ? 0.75 : 0.3))
+                }
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(selected ? "Stop replying to this chat" : "Reply to this chat from here")
         }
-        .buttonStyle(.plain)
+        .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color.white.opacity(selected ? 0.1 : (hover ? 0.06 : 0))))
         .onHover { hover = $0 }
     }
 
@@ -872,6 +956,8 @@ struct RunRow: View {
         default:
             if run.failed {
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: 14)).foregroundStyle(.red)
+            } else if run.seen {
+                Image(systemName: "checkmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white.opacity(0.35))
             } else {
                 Circle().fill(Color(nsColor: .systemRed)).frame(width: 8, height: 8)
             }
@@ -941,6 +1027,11 @@ struct ConversationView: View {
                 .lineSpacing(2)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        case .note:
+            Text(item.text)
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.4))
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .error:
             Text(item.text)
                 .font(.system(size: 12))
@@ -964,20 +1055,22 @@ struct Composer: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            FolderChip()
-            TextField(placeholder, text: $chat.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .foregroundStyle(.white)
-                .lineLimit(1...6)
-                .focused($focused)
-                .onSubmit { chat.send() }
-                .padding(.vertical, 3)
-            sendButton
+        VStack(alignment: .leading, spacing: 6) {
+            context
+            HStack(alignment: .center, spacing: 8) {
+                TextField(placeholder, text: $chat.draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white)
+                    .lineLimit(1...6)
+                    .focused($focused)
+                    .onSubmit { chat.send() }
+                sendButton
+            }
+            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
+            .frame(minHeight: 38)
+            .background(RoundedRectangle(cornerRadius: 19, style: .continuous).fill(Color.white.opacity(0.09)))
         }
-        .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.09)))
         .onChange(of: model.focusToken) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
         }
@@ -989,8 +1082,34 @@ struct Composer: View {
         }
     }
 
+    /// One quiet line that says where the message goes.
+    @ViewBuilder private var context: some View {
+        HStack(spacing: 4) {
+            if let t = chat.target {
+                Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 8.5))
+                Text("Replying to")
+                Text(t.headline).fontWeight(.semibold).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                Spacer(minLength: 4)
+                Button { withAnimation(.spring(duration: 0.25)) { chat.clearTarget() } } label: {
+                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
+                        .frame(width: 16, height: 16).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New chat instead")
+            } else {
+                Text(chat.hasConversation ? "Chat in" : "New chat in")
+                FolderMenu()
+                Spacer(minLength: 4)
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.white.opacity(0.45))
+        .padding(.horizontal, 6)
+    }
+
     private var placeholder: String {
-        chat.hasConversation ? "Reply…" : "Ask Claude about \(chat.folderName)…"
+        if chat.hasConversation { return "Reply…" }
+        return chat.target != nil ? "Message this chat…" : "Ask Claude…"
     }
 
     @ViewBuilder private var sendButton: some View {
@@ -999,12 +1118,12 @@ struct Composer: View {
             chat.isRunning ? chat.stop() : chat.send()
         } label: {
             ZStack {
-                Circle().fill(Color.white.opacity(chat.isRunning || !empty ? 0.95 : 0.15))
+                Circle().fill(Color.white.opacity(chat.isRunning || !empty ? 0.95 : 0.12))
                 Image(systemName: chat.isRunning ? "stop.fill" : "arrow.up")
-                    .font(.system(size: chat.isRunning ? 9 : 11, weight: .bold))
-                    .foregroundStyle(chat.isRunning || !empty ? Color.black : Color.white.opacity(0.5))
+                    .font(.system(size: chat.isRunning ? 9 : 12, weight: .bold))
+                    .foregroundStyle(chat.isRunning || !empty ? Color.black : Color.white.opacity(0.4))
             }
-            .frame(width: 24, height: 24)
+            .frame(width: 26, height: 26)
         }
         .buttonStyle(.plain)
         .disabled(!chat.isRunning && empty)
@@ -1012,7 +1131,8 @@ struct Composer: View {
     }
 }
 
-struct FolderChip: View {
+/// The project a new chat works in, as an inline word you can click.
+struct FolderMenu: View {
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var store = RunStore.shared
 
@@ -1028,17 +1148,15 @@ struct FolderChip: View {
             Divider()
             Button("Choose Folder…") { chooseFolder() }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "folder.fill").font(.system(size: 9.5))
-                Text(chat.folderName).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+            HStack(spacing: 2) {
+                Text(chat.folderName).fontWeight(.semibold).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
             }
-            .foregroundStyle(.white.opacity(0.7))
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(Color.white.opacity(0.08)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .disabled(chat.isRunning)
         .help("Which project Claude works in")
     }
 
@@ -1051,6 +1169,30 @@ struct FolderChip: View {
         p.directoryURL = URL(fileURLWithPath: chat.folder)
         if p.runModal() == .OK, let u = p.url { chat.folder = u.path }
         NotchController.shared.expand()
+    }
+}
+
+// MARK: - Full-screen detection
+
+/// Asks the Window Server whether a display currently shows a full-screen Space (type 4).
+/// Looked up at runtime, so a missing symbol simply reads as "not full screen".
+enum FullScreenSpaces {
+    private typealias MainConn = @convention(c) () -> Int32
+    private typealias CopySpaces = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    private static let handle = dlopen(nil, RTLD_NOW)
+    private static let conn: MainConn? = dlsym(handle, "CGSMainConnectionID").map { unsafeBitCast($0, to: MainConn.self) }
+    private static let copy: CopySpaces? = dlsym(handle, "CGSCopyManagedDisplaySpaces").map { unsafeBitCast($0, to: CopySpaces.self) }
+
+    static func isFullScreen(_ screen: NSScreen) -> Bool {
+        guard let conn, let copy, let arr = copy(conn())?.takeRetainedValue() as? [[String: Any]] else { return false }
+        let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) ?? 0
+        let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+        for d in arr {
+            guard let cur = d["Current Space"] as? [String: Any], (cur["type"] as? Int) == 4,
+                  let did = d["Display Identifier"] as? String else { continue }
+            if did == uuid || (did == "Main" && CGDisplayIsMain(id) != 0) { return true }
+        }
+        return false
     }
 }
 

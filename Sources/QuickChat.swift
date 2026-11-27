@@ -7,7 +7,7 @@ import AppKit
 import Combine
 
 struct ChatItem: Identifiable, Equatable {
-    enum Kind { case user, assistant, error }
+    enum Kind { case user, assistant, error, note }
     let id = UUID()
     var kind: Kind
     var text: String
@@ -23,10 +23,14 @@ final class QuickChat: ObservableObject {
     @Published var folder: String {
         didSet {
             UserDefaults.standard.set(folder, forKey: "quickChatFolder")
-            if oldValue != folder { newChat() }         // a conversation belongs to one folder
+            if oldValue != folder && !suppressReset { newChat() }   // a conversation belongs to one folder
         }
     }
     private(set) var sessionId: String?
+
+    /// The chat this conversation continues from (nil = a fresh chat in `folder`).
+    /// Its context is branched with --fork-session, so the original chat is never touched.
+    @Published private(set) var target: Run?
 
     private var process: Process?
     private var buffer = Data()
@@ -46,6 +50,25 @@ final class QuickChat: ObservableObject {
     }
 
     var hasConversation: Bool { !items.isEmpty }
+
+    /// Talk to an existing chat: the next message continues from its full context.
+    func select(_ run: Run) {
+        guard target?.id != run.id else { return }
+        stop()
+        items = []
+        sessionId = nil
+        status = nil
+        target = run
+        if !run.cwd.isEmpty { suppressReset = true; folder = run.cwd; suppressReset = false }
+    }
+
+    /// Back to a fresh chat in the current folder.
+    func clearTarget() {
+        guard target != nil else { return }
+        newChat()
+    }
+
+    private var suppressReset = false
 
     // MARK: CLI discovery
 
@@ -104,6 +127,9 @@ final class QuickChat: ObservableObject {
             return
         }
         draft = ""
+        if items.isEmpty, let t = target {
+            items.append(ChatItem(kind: .note, text: "Continuing from “\(t.headline)”. The original chat stays as it is."))
+        }
         items.append(ChatItem(kind: .user, text: text))
         status = "Thinking…"
         isRunning = true
@@ -113,7 +139,11 @@ final class QuickChat: ObservableObject {
 
         var args = ["-p", text, "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--permission-mode", "auto"]
-        if let sid = sessionId { args += ["--resume", sid] }
+        if let sid = sessionId {
+            args += ["--resume", sid]
+        } else if let t = target {
+            args += ["--resume", t.id, "--fork-session"]     // branch off that chat's context
+        }
 
         let p = Process()
         p.executableURL = cli
@@ -165,6 +195,7 @@ final class QuickChat: ObservableObject {
         items = []
         sessionId = nil
         status = nil
+        target = nil
     }
 
     /// Hands the conversation to a full terminal session (same context, via --resume).
