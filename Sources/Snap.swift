@@ -49,8 +49,14 @@ final class SnapController {
         w.orderOut(nil)
     }
 
+    /// The frame you're dragging, in global coordinates (nil when there is none).
+    fileprivate func selectionMoved(_ r: NSRect?) {
+        NotchController.shared.setSeeThrough(forSelection: r)
+    }
+
     func cancel() {
         isSelecting = false
+        selectionMoved(nil)
         window?.snapView.cancelSelection()
     }
 
@@ -106,6 +112,7 @@ final class SnapController {
     /// `rect` is in global screen coordinates (bottom-left origin).
     fileprivate func selectionEnded(_ rect: NSRect) {
         isSelecting = false
+        selectionMoved(nil)
         guard let screen, rect.width >= 6, rect.height >= 6 else { window?.snapView.cancelSelection(); return }
 
         guard CGPreflightScreenCaptureAccess() else {
@@ -289,7 +296,11 @@ final class SnapView: NSView {
             appear()
         }
         NSCursor.crosshair.set()
-        update(rect(s, p), cursor: p)
+        let r = rect(s, p)
+        update(r, cursor: p)
+        if let w = window {
+            controller?.selectionMoved(r.offsetBy(dx: w.frame.minX, dy: w.frame.minY))
+        }
     }
 
     override func mouseUp(with e: NSEvent) {

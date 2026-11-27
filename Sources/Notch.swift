@@ -553,6 +553,7 @@ final class NotchController {
 
     func collapse() {
         SnapController.shared.deactivate()
+        setSeeThrough(forSelection: nil)
         guard isExpanded, let g = NotchGeometry.current() else { return }
         removeDismissMonitors()
         panel?.resignKey()
@@ -565,6 +566,20 @@ final class NotchController {
     private func activateSnap(_ g: NotchGeometry) {
         guard let s = NSScreen.screens.first(where: { $0.frame == g.screen }) ?? NSScreen.main else { return }
         SnapController.shared.activate(on: s)
+    }
+
+    /// While a screenshot frame overlaps the open notch, the notch turns see-through
+    /// so it's clear it isn't part of the shot (it never is: our windows are left out).
+    private var seeThrough = false
+    func setSeeThrough(forSelection r: NSRect?) {
+        let want = r.map { isExpanded && $0.intersects(shapeGlobal.insetBy(dx: -2, dy: -2)) } ?? false
+        guard want != seeThrough, let p = panel else { return }
+        seeThrough = want
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = want ? 0.16 : 0.24
+            c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            p.animator().alphaValue = want ? 0.14 : 1
+        }
     }
 
     /// Where a new screenshot lands: the left end of the chat box (global coordinates).
