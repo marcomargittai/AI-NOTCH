@@ -104,15 +104,21 @@ struct NotchShape: Shape {
         let flatL = r.minX + e + b, flatR = r.maxX - e - b
         let depth = min(dropDepth, Self.dropRoom - 1)
         if depth > 0.3, flatR - flatL > 8 {
-            let sigma = max(12, dropWidth / 2.6)
             let span = flatR - flatL
+            let sigma = max(12, min(dropWidth / 2.6, span / 3))
+            // near an end the sag gets smaller rather than squeezed into the corner
+            let cx = min(max(dropX, flatL + sigma * 0.45), flatR - sigma * 0.45)
+            var fit = min(1, min(cx - flatL, flatR - cx) / (sigma * 1.4))
+            fit = fit * fit * (3 - 2 * fit)
+            let d = depth * (0.35 + 0.65 * fit)
+            let fade = max(10, min(sigma * 0.9, span / 4))
             let n = max(16, Int(span / 4))
             for i in 0...n {
                 let x = flatL + span * CGFloat(i) / CGFloat(n)
-                let g = exp(-pow((x - dropX) / sigma, 2))
-                var edge = min(1, (x - flatL) / 14, (flatR - x) / 14)
+                let g = exp(-pow((x - cx) / sigma, 2))
+                var edge = min(1, (x - flatL) / fade, (flatR - x) / fade)
                 edge = edge * edge * (3 - 2 * edge)
-                p.addLine(to: CGPoint(x: x, y: r.maxY + depth * g * edge))
+                p.addLine(to: CGPoint(x: x, y: r.maxY + d * g * edge))
             }
         }
 
@@ -417,6 +423,7 @@ final class NotchController {
         alertQueue.removeAll()
         model.geo = g
         guard state != .expanded else { focusComposer(); return }
+        chat.applyDefaultTarget(store.latestRun)
         model.stretch = 0
         model.dragX = 0
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
@@ -704,7 +711,7 @@ final class NotchController {
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
             if e.keyCode == 53 { self?.collapse(); return nil }                         // Esc
             if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "n" {  // ⌘N
-                self?.chat.newChat(); self?.model.focusToken += 1; return nil
+                self?.chat.startNewChat(); self?.model.focusToken += 1; return nil
             }
             return e
         }) { monitors.append(m) }
@@ -1033,9 +1040,9 @@ struct PanelView: View {
             if chat.hasConversation { ConversationView() }
             Composer(model: model)
             if otherRuns.isEmpty && !chat.hasConversation {
-                Text("Click the notch or press ⌃⌥Space anytime · ⌘N new chat · Esc to close")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.white.opacity(0.3))
+                Text("⌃⌥Space  ·  ⌘N new chat  ·  esc")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.2))
                     .frame(maxWidth: .infinity)
             }
         }
@@ -1252,7 +1259,7 @@ struct ConversationView: View {
                 .onChange(of: chat.status) { _, _ in proxy.scrollTo("end") }
             }
             HStack(spacing: 14) {
-                Button("New chat") { chat.newChat() }
+                Button("New chat") { chat.startNewChat() }
                 if chat.sessionId != nil && !chat.isRunning {
                     Button("Continue in Terminal") { chat.continueInTerminal() }
                 }
@@ -1338,28 +1345,12 @@ struct Composer: View {
         }
     }
 
-    /// One quiet line that says where the message goes.
-    @ViewBuilder private var context: some View {
-        HStack(spacing: 4) {
-            if let t = chat.target {
-                Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 8.5))
-                Text("Replying to")
-                Text(t.headline).fontWeight(.semibold).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                Spacer(minLength: 4)
-                Button { withAnimation(.spring(duration: 0.25)) { chat.clearTarget() } } label: {
-                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
-                        .frame(width: 16, height: 16).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("New chat instead")
-            } else {
-                Text(chat.hasConversation ? "Chat in" : "New chat in")
-                FolderMenu()
-                Spacer(minLength: 4)
-            }
+    /// One quiet control that says where the message goes, and lets you change it.
+    private var context: some View {
+        HStack(spacing: 0) {
+            TargetMenu()
+            Spacer(minLength: 4)
         }
-        .font(.system(size: 11))
-        .foregroundStyle(.white.opacity(0.45))
         .padding(.horizontal, 6)
     }
 
@@ -1387,44 +1378,66 @@ struct Composer: View {
     }
 }
 
-/// The project a new chat works in, as an inline word you can click.
-struct FolderMenu: View {
+/// "Talking to …": continue one of your recent chats, or start a new one in a project.
+struct TargetMenu: View {
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var store = RunStore.shared
 
     var body: some View {
         Menu {
-            let folders = ([chat.folder] + store.recentFolders).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            ForEach(folders.prefix(8), id: \.self) { f in
-                Button { chat.folder = f } label: {
-                    if f == chat.folder { Label((f as NSString).lastPathComponent, systemImage: "checkmark") }
-                    else { Text((f as NSString).lastPathComponent) }
+            let chats = store.recentChats.prefix(8)
+            if !chats.isEmpty {
+                Section("Continue a chat") {
+                    ForEach(Array(chats)) { r in
+                        Button { chat.select(r); NotchController.shared.focusComposer() } label: {
+                            if chat.target?.id == r.id { Label(r.headline, systemImage: "checkmark") }
+                            else { Text(r.headline) }
+                        }
+                    }
                 }
             }
-            Divider()
-            Button("Choose Folder…") { chooseFolder() }
+            Section("New chat in") {
+                ForEach(Array(folders.prefix(12)), id: \.self) { f in
+                    Button { chat.startNewChat(in: f); NotchController.shared.focusComposer() } label: {
+                        if chat.target == nil && !chat.hasConversation && f == chat.folder {
+                            Label(name(f), systemImage: "checkmark")
+                        } else {
+                            Text(name(f))
+                        }
+                    }
+                }
+            }
         } label: {
-            HStack(spacing: 2) {
-                Text(chat.folderName).fontWeight(.semibold).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+            HStack(spacing: 5) {
+                Image(systemName: chat.target != nil ? "arrowshape.turn.up.left.fill" : "plus.bubble.fill")
+                    .font(.system(size: 9))
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
             }
+            .foregroundStyle(.white.opacity(0.45))
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .disabled(chat.isRunning)
-        .help("Which project Claude works in")
+        .help("Who you're talking to")
     }
 
-    private func chooseFolder() {
-        NSApp.activate()
-        let p = NSOpenPanel()
-        p.canChooseDirectories = true
-        p.canChooseFiles = false
-        p.prompt = "Use Folder"
-        p.directoryURL = URL(fileURLWithPath: chat.folder)
-        if p.runModal() == .OK, let u = p.url { chat.folder = u.path }
-        NotchController.shared.expand()
+    private var label: String {
+        if let t = chat.target { return t.headline }
+        return (chat.hasConversation ? "Quick chat · " : "New chat · ") + chat.folderName
+    }
+
+    private var folders: [String] {
+        ([chat.folder] + store.allRecentFolders).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    private func name(_ path: String) -> String {
+        path == FileManager.default.homeDirectoryForCurrentUser.path ? "Home" : (path as NSString).lastPathComponent
     }
 }
 

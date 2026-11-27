@@ -70,6 +70,23 @@ final class QuickChat: ObservableObject {
 
     private var suppressReset = false
 
+    /// Set when you deliberately start a new chat (⌘N or the menu); until the panel opens
+    /// again, it stays a new chat instead of jumping back to your last chat.
+    private(set) var explicitNew = false
+
+    func startNewChat(in folder: String? = nil) {
+        newChat()
+        if let f = folder { suppressReset = true; self.folder = f; suppressReset = false }
+        explicitNew = true
+    }
+
+    /// When the panel opens with nothing going on here, aim at the chat you last messaged.
+    func applyDefaultTarget(_ latest: Run?) {
+        defer { explicitNew = false }
+        guard !hasConversation, !isRunning, !explicitNew, let r = latest else { return }
+        select(r)
+    }
+
     // MARK: CLI discovery
 
     /// The Claude Code CLI: the copy bundled with the Claude app (newest version),

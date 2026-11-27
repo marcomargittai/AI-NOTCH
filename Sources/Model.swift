@@ -86,7 +86,8 @@ enum ClaudeAppSessions {
     static let root = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions", isDirectory: true)
 
-    private struct Entry { var mtime: Date; var title: String?; var focusedAt: Double? }
+    private struct Entry { var mtime: Date; var title: String?; var focusedAt: Double?
+                           var cwd: String?; var activity: Double; var archived: Bool }
     private static var cache: [String: Entry] = [:]       // path -> parsed
     private static var files: [URL] = []
     private static var filesListedAt = Date.distantPast
@@ -117,13 +118,28 @@ enum ClaudeAppSessions {
         var focused = (o["lastFocusedAt"] as? NSNumber)?.doubleValue
         if let v = focused, v > 1e11 { focused = v / 1000 }   // milliseconds -> seconds
         let t = o["title"] as? String
-        let e = Entry(mtime: m, title: (t?.isEmpty == false) ? t : nil, focusedAt: focused)
+        var activity = (o["lastActivityAt"] as? NSNumber)?.doubleValue ?? 0
+        if activity > 1e11 { activity /= 1000 }
+        let cwd = (o["originCwd"] as? String) ?? (o["cwd"] as? String)
+        let e = Entry(mtime: m, title: (t?.isEmpty == false) ? t : nil, focusedAt: focused,
+                      cwd: cwd, activity: activity, archived: o["isArchived"] as? Bool ?? false)
         cache[f.path] = e
         return e
     }
 
     private static func file(for hostId: String) -> URL? {
         allFiles().first { $0.deletingPathExtension().lastPathComponent == hostId }
+    }
+
+    /// Project folders from your Claude app chats, most recently active first.
+    static func recentFolders() -> [(path: String, at: Double)] {
+        var best: [String: Double] = [:]
+        for f in allFiles() {
+            guard let e = entry(f), !e.archived, let c = e.cwd, !c.isEmpty,
+                  !c.contains("/scratch-workspaces/"), !c.contains("/.claude/worktrees/") else { continue }
+            best[c] = max(best[c] ?? 0, e.activity)
+        }
+        return best.map { ($0.key, $0.value) }.sorted { $0.at > $1.at }
     }
 
     static func title(for hostId: String) -> String? {
@@ -197,6 +213,27 @@ final class RunStore: ObservableObject {
     var isWaiting: Bool { running.contains { $0.state == .waiting } }
 
     /// Recently used project folders, newest first (for the quick-chat folder picker).
+    /// The chat you most recently sent a message to (outside the quick chat).
+    var latestRun: Run? {
+        runs.values.filter { !$0.isQuickChat && $0.startedAt > .distantPast }
+            .max { $0.startedAt < $1.startedAt }
+    }
+
+    /// Chats to continue, most recent first.
+    var recentChats: [Run] {
+        runs.values.filter { !$0.isQuickChat && $0.startedAt > .distantPast }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// Project folders for a new chat: ones used today plus everything the Claude app knows.
+    var allRecentFolders: [String] {
+        var out = recentFolders
+        for (p, _) in ClaudeAppSessions.recentFolders() where !out.contains(p) {
+            if FileManager.default.fileExists(atPath: p) { out.append(p) }
+        }
+        return out
+    }
+
     var recentFolders: [String] {
         let sorted = runs.values.sorted { $0.lastEventAt > $1.lastEventAt }
         var seen = Set<String>(), out: [String] = []
