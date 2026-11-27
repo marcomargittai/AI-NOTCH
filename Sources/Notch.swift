@@ -1096,6 +1096,7 @@ struct RingBadge: View {
     var waiting = false
     var done: Bool
     @State private var shown = 1
+    @State private var blink = false      // the moment it finishes: a solid white flash
 
     var body: some View {
         ZStack {
@@ -1107,14 +1108,30 @@ struct RingBadge: View {
                 .stroke(Color.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .opacity(done ? 1 : 0)
+            Circle()
+                .fill(Color.white)
+                .scaleEffect(blink ? 1 : 0.4)
+                .opacity(blink ? 1 : 0)
             Text("\(shown)")
                 .font(.system(size: shown > 9 ? 8 : 9.5, weight: .bold).monospacedDigit())
                 .foregroundStyle(waiting && !done ? Color.pink : Color.white)
                 .contentTransition(.numericText())
+                .opacity(blink ? 0 : 1)
+                .scaleEffect(blink ? 0.5 : 1)
         }
         .frame(width: 18, height: 18)
-        .scaleEffect(done ? 1 : 0.94)
+        .scaleEffect(blink ? 1.12 : (done ? 1 : 0.94))
         .animation(.spring(response: 0.6, dampingFraction: 0.62), value: done)
+        .onChange(of: done) { _, d in
+            guard d else { blink = false; return }
+            // the arc closes, fills solid white for a beat, then opens back up around the number
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.7)) { blink = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) { blink = false }
+                }
+            }
+        }
         .onAppear { shown = max(1, count) }
         .onChange(of: count) { _, c in withAnimation(.spring(duration: 0.3)) { shown = max(1, c) } }
     }
@@ -1750,8 +1767,8 @@ struct TargetMenu: View {
                 Section("Continue a chat") {
                     ForEach(Array(chats)) { r in
                         Button { chat.select(r); NotchController.shared.focusComposer() } label: {
-                            if chat.target?.id == r.id { Label(r.headline, systemImage: "checkmark") }
-                            else { Text(r.headline) }
+                            if chat.target?.id == r.id { Label(Self.short(r.headline, max: 60), systemImage: "checkmark") }
+                            else { Text(Self.short(r.headline, max: 60)) }
                         }
                     }
                 }
@@ -1788,8 +1805,14 @@ struct TargetMenu: View {
     }
 
     private var label: String {
-        if let t = chat.target { return t.headline }
+        if let t = chat.target { return Self.short(t.headline) }
         return (chat.hasConversation ? "Quick chat · " : "New chat · ") + chat.folderName
+    }
+
+    /// Long chat titles would push the panel's content past its edges: keep it to one short line.
+    static func short(_ s: String, max: Int = 46) -> String {
+        let one = s.replacingOccurrences(of: "\n", with: " ")
+        return one.count > max ? String(one.prefix(max - 1)).trimmingCharacters(in: .whitespaces) + "…" : one
     }
 
     private var folders: [String] {
