@@ -69,7 +69,7 @@ struct NotchShape: Shape {
     /// Liquid droplet hanging from the bottom edge (magnetic hover).
     var dropX: CGFloat = 0          // centre, in the shape's own coordinates
     var dropDepth: CGFloat = 0      // how far it hangs below the body
-    var dropWidth: CGFloat = 36
+    var dropWidth: CGFloat = 180
 
     /// Extra height the view reserves below the body for the droplet.
     static let dropRoom: CGFloat = 22
@@ -108,11 +108,11 @@ struct NotchShape: Shape {
             let y = r.maxY
             p.addLine(to: CGPoint(x: cx - w / 2, y: y))
             p.addCurve(to: CGPoint(x: cx, y: y + depth),
-                       control1: CGPoint(x: cx - w * 0.2, y: y),
-                       control2: CGPoint(x: cx - w * 0.36, y: y + depth))
+                       control1: CGPoint(x: cx - w * 0.3, y: y),
+                       control2: CGPoint(x: cx - w * 0.2, y: y + depth))
             p.addCurve(to: CGPoint(x: cx + w / 2, y: y),
-                       control1: CGPoint(x: cx + w * 0.36, y: y + depth),
-                       control2: CGPoint(x: cx + w * 0.2, y: y))
+                       control1: CGPoint(x: cx + w * 0.2, y: y + depth),
+                       control2: CGPoint(x: cx + w * 0.3, y: y))
         }
 
         p.addLine(to: CGPoint(x: flatR, y: r.maxY))
@@ -145,9 +145,10 @@ final class NotchModel: ObservableObject {
     @Published var earY: CGFloat = 0
     @Published var dropX: CGFloat = 0
     @Published var dropDepth: CGFloat = 0
-    @Published var dropWidth: CGFloat = 36
+    @Published var dropWidth: CGFloat = 180
     @Published var idleHit: CGRect = .zero         // no-notch Macs: invisible click strip
     @Published var stretch: CGFloat = 0            // live drag: <0 pulled up, >0 pulled down
+    @Published var dragX: CGFloat = 0              // live drag sideways
     @Published var geo: NotchGeometry?
     @Published var panelHeight: CGFloat = 120      // measured height of the expanded panel
     @Published var focusToken = 0                  // bump to focus the composer
@@ -286,7 +287,7 @@ final class NotchController {
 
     /// The window while expanded: the panel plus room below it to catch "click outside".
     private func bigCanvas(_ g: NotchGeometry) -> NSRect {
-        let w = expandedWidth(g) + 40
+        let w = expandedWidth(g) + 110   // room to be dragged sideways
         let h = maxPanelHeight(g) + 20
         return clamp(NSRect(x: g.notch.midX - w / 2, y: g.notch.maxY - h, width: w, height: h), g)
     }
@@ -384,8 +385,8 @@ final class NotchController {
         var t = max(0, min(1, v * h))
         t = t * t * (3 - 2 * t)                                          // smoothstep
 
-        let depth = 3 + 13 * t
-        let width = 26 + 16 * t
+        let depth = 1.5 + 5 * t                        // barely there: felt more than seen
+        let width = 150 + 110 * t                      // broad, the whole underside sags a little
         let x = min(max(m.x, body.minX + 14), body.maxX - 14) - body.minX
         if !dropActive {
             dropActive = true
@@ -405,7 +406,7 @@ final class NotchController {
         // let go like water: a quick, slightly wobbly retreat
         withAnimation(.spring(response: 0.34, dampingFraction: 0.45)) {
             model.dropDepth = 0
-            model.dropWidth = 20
+            model.dropWidth = 180
         }
     }
 
@@ -416,6 +417,7 @@ final class NotchController {
         model.geo = g
         guard state != .expanded else { focusComposer(); return }
         model.stretch = 0
+        model.dragX = 0
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
         panel?.makeKey()
         model.focusToken += 1
@@ -453,11 +455,16 @@ final class NotchController {
     /// Resistance when pulling past the resting size: gives a little, then less and less.
     private func rubber(_ d: CGFloat, limit: CGFloat) -> CGFloat { limit * (1 - exp(-d / (limit * 3))) }
 
-    func dragChanged(_ dy: CGFloat) {
+    func dragChanged(_ d: CGSize) {
+        let dy = d.height
         switch state {
         case .expanded:
             let v = dy < 0 ? dy * 0.92 : rubber(dy, limit: 28)
-            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) { model.stretch = v }
+            let x = (d.width < 0 ? -1 : 1) * rubber(abs(d.width), limit: 36)
+            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) {
+                model.stretch = v
+                model.dragX = x
+            }
         case .hidden, .compact:
             guard dy > 0 else { return }
             dropActive = true
@@ -466,14 +473,15 @@ final class NotchController {
                 withTransaction(t) { model.dropX = w - model.shape.minX }
             }
             withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.7)) {
-                model.dropDepth = min(NotchShape.dropRoom - 1, 4 + rubber(dy, limit: 18))
-                model.dropWidth = 34 + min(dy, 40) * 0.3
+                model.dropDepth = min(NotchShape.dropRoom - 1, 2 + rubber(dy, limit: 14))
+                model.dropWidth = 200 + min(dy, 60)
             }
         case .alert: break
         }
     }
 
-    func dragEnded(_ dy: CGFloat, predicted: CGFloat) {
+    func dragEnded(_ d: CGSize, predicted p: CGSize) {
+        let dy = d.height, predicted = p.height
         switch state {
         case .expanded:
             if dy < -50 || predicted < -140 {
@@ -483,9 +491,14 @@ final class NotchController {
                     model.shape.size.height = max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
                     model.stretch = 0
                 }
+                withAnimation(Motion.shrink) { model.dragX = 0 }
                 collapse()
             } else {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.64)) { model.stretch = 0 }
+                // settle back like water: a soft overshoot, then still
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.64)) {
+                    model.stretch = 0
+                    model.dragX = 0
+                }
             }
         case .hidden, .compact:
             if dy > 30 || predicted > 90 {
@@ -520,8 +533,8 @@ final class NotchController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self, case .alert = self.state else { return }
             var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) { self.model.dropX = x; self.model.dropWidth = 30 }
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) { self.model.dropDepth = 10 }
+            withTransaction(t) { self.model.dropX = x; self.model.dropWidth = 220 }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.75)) { self.model.dropDepth = 6 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
                 guard let self, case .alert = self.state else { return }
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.42)) { self.model.dropDepth = 0 }
@@ -740,7 +753,7 @@ struct NotchRootView: View {
                 .contentShape(shape)
                 .onTapGesture { NotchController.shared.expand() }
                 .notchDrag()
-                .offset(x: model.shape.minX - (stretchedWidth - model.shape.width) / 2, y: model.shape.minY)
+                .offset(x: shapeX, y: model.shape.minY)
 
             content
                 .frame(width: model.content.width, height: model.content.height, alignment: .top)
@@ -748,12 +761,13 @@ struct NotchRootView: View {
                 .blur(radius: model.contentShown ? 0 : 5)
                 .scaleEffect(model.contentShown ? 1 : 0.96, anchor: .top)
                 .mask(alignment: .topLeading) {
+                    // the mask stays glued to the shape while the content shifts inside it
                     shape
                         .frame(width: stretchedWidth, height: stretchedHeight + NotchShape.dropRoom)
-                        .offset(x: model.shape.minX - (stretchedWidth - model.shape.width) / 2 - model.content.minX,
-                                y: model.shape.minY - model.content.minY)
+                        .offset(x: shapeX - model.content.minX - contentShift.width,
+                                y: model.shape.minY - model.content.minY - contentShift.height)
                 }
-                .offset(x: model.content.minX, y: model.content.minY)
+                .offset(x: model.content.minX + contentShift.width, y: model.content.minY + contentShift.height)
         }
         .frame(width: model.canvas.width, height: model.canvas.height, alignment: .topLeading)
     }
@@ -763,7 +777,12 @@ struct NotchRootView: View {
     private var stretchedHeight: CGFloat {
         max(model.geo?.notch.height ?? 0, model.shape.height + model.stretch)
     }
-    private var stretchedWidth: CGFloat { model.shape.width + max(0, model.stretch) * 0.35 }
+    private var stretchedWidth: CGFloat {
+        model.shape.width + max(0, model.stretch) * 0.35 + abs(model.dragX) * 0.12
+    }
+    private var shapeX: CGFloat { model.shape.minX - (stretchedWidth - model.shape.width) / 2 + model.dragX }
+    /// The content rides along with the shape: sideways 1:1, and about half of the vertical pull.
+    private var contentShift: CGSize { CGSize(width: model.dragX, height: model.stretch * 0.5) }
 
     private var shape: NotchShape {
         NotchShape(bottomRadius: model.bottomRadius, earRadius: model.earRadius, earY: model.earY,
@@ -790,9 +809,8 @@ extension View {
     /// Drag to open / close / stretch the notch.
     func notchDrag() -> some View {
         gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .onChanged { NotchController.shared.dragChanged($0.translation.height) }
-            .onEnded { NotchController.shared.dragEnded($0.translation.height,
-                                                          predicted: $0.predictedEndTranslation.height) })
+            .onChanged { NotchController.shared.dragChanged($0.translation) }
+            .onEnded { NotchController.shared.dragEnded($0.translation, predicted: $0.predictedEndTranslation) })
     }
 }
 
