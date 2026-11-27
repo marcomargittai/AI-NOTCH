@@ -287,6 +287,10 @@ final class NotchController {
         store.onAlert = { [weak self] run, kind in self?.showAlert(AlertInfo(run: run, kind: kind)) }
         store.isPanelOpen = { [weak self] in self?.isExpanded == true }
         store.onOpenQuickChat = { [weak self] in self?.expand() }
+        chat.composerIsLive = { [weak self] in
+            guard let self else { return true }
+            return self.isExpanded && CACurrentMediaTime() - self.lastCollapse > 0.6 && CACurrentMediaTime() - self.lastOpen > 0.3
+        }
 
         Publishers.Merge(store.objectWillChange.map { _ in () }, chat.objectWillChange.map { _ in () })
             .receive(on: RunLoop.main)
@@ -538,8 +542,11 @@ final class NotchController {
         }
     }
 
+    private var lastOpen: CFTimeInterval = 0
+
     func expand() {
         guard let g = NotchGeometry.current() else { return }
+        if !isExpanded { lastOpen = CACurrentMediaTime() }
         alertWork?.cancel()
         alertQueue.removeAll()
         model.geo = g
@@ -603,6 +610,17 @@ final class NotchController {
     private func panelHeightChanged() {
         guard state == .expanded, let g = NotchGeometry.current() else { return }
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
+    }
+
+    /// Click on the spinner: go to the chat that's working (one that needs you first, else the
+    /// most recently active). Only a quick chat running here? Then open the panel.
+    func openRunning() {
+        let others = store.running.filter { !$0.isQuickChat }
+        guard let r = others.first(where: { $0.needsYou }) ?? others.max(by: { $0.lastEventAt < $1.lastEventAt }) else {
+            expand(); return
+        }
+        store.markSeen(r)
+        store.open(r)
     }
 
     /// Click on the red dot: go straight to the oldest finished chat you haven't seen.
@@ -1043,18 +1061,18 @@ struct DragSurface: View {
 
 /// The finished dot grows a touch under the cursor, so it feels pressable.
 private struct HoverGrow: ViewModifier {
-    var enabled: Bool
+    var scale: CGFloat
     @State private var hover = false
     func body(content: Content) -> some View {
         content
-            .scaleEffect(enabled && hover ? 1.35 : 1)
+            .scaleEffect(hover ? scale : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: hover)
             .background(Color.black.opacity(0.001).frame(width: 22, height: 24).onHover { hover = $0 })
     }
 }
 
 extension View {
-    func hoverGrow(_ enabled: Bool = true) -> some View { modifier(HoverGrow(enabled: enabled)) }
+    func hoverGrow(scale: CGFloat = 1.35) -> some View { modifier(HoverGrow(scale: scale)) }
 
     /// Drag to open / close / stretch the notch.
     func notchDrag() -> some View {
@@ -1082,17 +1100,17 @@ struct CompactView: View {
                 // into a small white dot (click it to go to that chat)
                 if running > 0 || store.unseenCount > 0 {
                     RingDot(count: running, waiting: store.isWaiting, dot: running == 0)
-                        .hoverGrow(running == 0)
+                        .hoverGrow(scale: running == 0 ? 1.35 : 1.12)
                         .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if running == 0 { NotchController.shared.jumpToNextFinished() } else { NotchController.shared.expand() }
+                            if running == 0 { NotchController.shared.jumpToNextFinished() } else { NotchController.shared.openRunning() }
                         }
                         .help(running == 0 ? (store.unseenCount == 1 ? "Open the finished chat" : "Open the next finished chat")
-                                           : "Show your chats")
+                                           : "Go to the chat that's working")
                 }
                 if running > 0 && store.unseenCount > 0 {
-                    Circle().fill(Color.white)
+                    Circle().fill(Color.finishedDot)
                         .frame(width: 6, height: 6)
                         .hoverGrow()
                         .frame(width: 22, height: 24)
@@ -1126,7 +1144,7 @@ struct RingDot: View {
     var body: some View {
         ZStack {
             Annulus(t: dot ? 1 : 0)
-                .fill(Color.white.opacity(dot ? 1 : 0.18), style: FillStyle(eoFill: true))
+                .fill(dot ? Color.finishedDot : Color.white.opacity(0.18), style: FillStyle(eoFill: true))
             ArcSpinner(color: waiting ? NSColor.needsYou : .white, lineWidth: 1.6, period: 1.1)
                 .frame(width: 18, height: 18)
                 .opacity(dot ? 0 : 1)
@@ -1533,7 +1551,7 @@ struct RunRow: View {
             } else if run.seen {
                 Image(systemName: "checkmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white.opacity(0.35))
             } else {
-                Circle().fill(Color.white.opacity(0.9)).frame(width: 7, height: 7)
+                Circle().fill(Color.finishedDot).frame(width: 7, height: 7)
             }
         }
     }
@@ -1654,7 +1672,7 @@ struct Composer: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 13.5))
                         .foregroundStyle(.white)
-                        .lineLimit(1...6)
+                        .lineLimit(1...8)               // grows with your text, then scrolls
                         .focused($focused)
                         .onSubmit { chat.send() }
                     sendButton
@@ -2012,4 +2030,6 @@ extension NSColor {
 }
 extension Color {
     static let needsYou = Color(nsColor: .needsYou)
+    /// "Ready": the same blue as the unread dot in the Claude app.
+    static let finishedDot = Color(nsColor: .systemBlue)
 }

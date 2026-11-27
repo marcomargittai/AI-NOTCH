@@ -29,7 +29,22 @@ final class QuickChat: ObservableObject {
     @Published private(set) var items: [ChatItem] = []
     @Published private(set) var isRunning = false
     @Published private(set) var status: String?          // "Reading Header.tsx…"
-    @Published var draft = ""
+    /// What you're typing. Kept until you send it or delete it yourself: it survives closing the
+    /// notch, switching chats and restarting the app.
+    @Published var draft = UserDefaults.standard.string(forKey: "draft") ?? "" {
+        didSet {
+            if draft.isEmpty, !oldValue.isEmpty, !clearingForSend, !composerIsLive() {
+                // the text box was being torn down (notch closing): that's not you deleting it
+                let keep = oldValue
+                DispatchQueue.main.async { [weak self] in if self?.draft.isEmpty == true { self?.draft = keep } }
+                return
+            }
+            UserDefaults.standard.set(draft, forKey: "draft")
+        }
+    }
+    private var clearingForSend = false
+    /// Whether the chat box is on screen and in use (set by the notch).
+    var composerIsLive: () -> Bool = { true }
     /// Pictures for the next message. They stay when you switch chats.
     @Published private(set) var attachments: [Attachment] = []
     /// A one-line hint above the composer (e.g. screen recording permission).
@@ -244,7 +259,9 @@ final class QuickChat: ObservableObject {
             items.append(ChatItem(kind: .error, text: "Couldn't find Claude Code. Install the Claude app or the Claude Code CLI."))
             return
         }
+        clearingForSend = true
         draft = ""
+        clearingForSend = false
         attachments = []
         notice = nil
         if items.isEmpty, let t = target {
