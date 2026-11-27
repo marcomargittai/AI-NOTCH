@@ -9,12 +9,11 @@ DEST="$HOME/Applications/Claude Runs.app"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 # quit the running copy (if any) and wait until it's gone
-osascript -e 'tell application id "com.marco.clauderuns" to quit' >/dev/null 2>&1 || true
-for _ in $(seq 1 20); do
+pkill -f "Claude Runs.app/Contents/MacOS/ClaudeRuns" 2>/dev/null || true
+for _ in $(seq 1 30); do
   pgrep -f "Claude Runs.app/Contents/MacOS/ClaudeRuns" >/dev/null || break
   sleep 0.1
 done
-pkill -f "Claude Runs.app/Contents/MacOS/ClaudeRuns" 2>/dev/null || true
 
 mkdir -p "$HOME/Applications"
 rm -rf "$DEST"
