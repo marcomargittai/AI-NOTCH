@@ -1569,6 +1569,22 @@ struct RingCount: View {
     }
 }
 
+/// "Working" in the chat lists: the spinner, or the pulsing dot when that's the chosen look.
+struct RunningIndicator: View {
+    @ObservedObject var store = RunStore.shared
+    var size: CGFloat = 12
+    var body: some View {
+        if store.pulseWhileRunning {
+            Circle().fill(Color.white)
+                .frame(width: 6, height: 6)
+                .phaseAnimator([1.0, 0.28]) { c, o in c.opacity(o) } animation: { _ in .easeInOut(duration: 0.85) }
+                .frame(width: size, height: size)
+        } else {
+            SpinnerRing(size: size)
+        }
+    }
+}
+
 /// Small spinner without a number (rows, status lines).
 struct SpinnerRing: View {
     var color: Color = .white
@@ -1947,7 +1963,7 @@ struct RunRow: View {
 
     @ViewBuilder private var indicator: some View {
         switch run.state {
-        case .running: SpinnerRing(size: 13)
+        case .running: RunningIndicator(size: 13)
         case .waiting where run.needsYou: Image(systemName: "ellipsis.bubble.fill").font(.system(size: 12)).foregroundStyle(Color.needsYou)
         case .waiting: SpinnerRing(size: 13)
         default:

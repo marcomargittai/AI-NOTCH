@@ -395,7 +395,7 @@ struct SidebarRow: View {
 
     @ViewBuilder private var indicator: some View {
         switch run.state {
-        case .running: SpinnerRing(size: 11)
+        case .running: RunningIndicator(size: 11)
         case .waiting where run.needsYou: Image(systemName: "ellipsis.bubble.fill").font(.system(size: 10)).foregroundStyle(Color.needsYou)
         case .waiting: SpinnerRing(size: 11)
         case .finished where !run.seen: Circle().fill(Color.finishedDot).frame(width: 6, height: 6)

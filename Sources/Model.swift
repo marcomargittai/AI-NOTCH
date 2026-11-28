@@ -219,7 +219,7 @@ final class RunStore: ObservableObject {
         didSet { UserDefaults.standard.set(subtleFinish, forKey: "subtleFinish") }
     }
     /// While chats run: the spinning ring with the count (default), or a small pulsing dot.
-    @Published var pulseWhileRunning = UserDefaults.standard.bool(forKey: "pulseWhileRunning") {
+    @Published var pulseWhileRunning = UserDefaults.standard.object(forKey: "pulseWhileRunning") as? Bool ?? true {   // the dot is the default
         didSet { UserDefaults.standard.set(pulseWhileRunning, forKey: "pulseWhileRunning") }
     }
     /// Hold ⌥ and drag anywhere to copy a screenshot to the clipboard.
