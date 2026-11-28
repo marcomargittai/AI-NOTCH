@@ -335,25 +335,17 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
-/// The text editor behind the notch's text fields, with macOS's word-completion list
-/// (⌥Esc / F5, and what dictation tools sometimes trigger) and inline predictions turned off.
-final class QuietFieldEditor: NSTextView {
-    override func complete(_ sender: Any?) {}                       // no "I / Hey / We / …" list
-    override var isAutomaticTextCompletionEnabled: Bool { get { false } set {} }
-}
-
 final class NotchPanel: NSPanel {
-    private lazy var quietEditor: QuietFieldEditor = {
-        let t = QuietFieldEditor()
-        t.isFieldEditor = true
-        if #available(macOS 14.0, *) { t.inlinePredictionType = .no }
-        return t
-    }()
-
-    /// Every text field in the notch edits through the quiet editor above.
+    /// The text fields' editor (SwiftUI's own; replacing it crashes SwiftUI) with macOS's
+    /// word completion and inline predictions turned off. F5, the key that pops up the
+    /// completion list, is swallowed by the notch's key monitor.
     override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
-        if object is NSTextField { return quietEditor }
-        return super.fieldEditor(createFlag, for: object)
+        let editor = super.fieldEditor(createFlag, for: object)
+        if let tv = editor as? NSTextView {
+            tv.isAutomaticTextCompletionEnabled = false
+            if #available(macOS 14.0, *) { tv.inlinePredictionType = .no }
+        }
+        return editor
     }
 
     override var canBecomeKey: Bool { true }
