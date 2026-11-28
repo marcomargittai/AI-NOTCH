@@ -10,10 +10,22 @@ import AppKit
 
 // MARK: - Window
 
+/// The viewer's own hosting view: clicks work first time, and nothing else (the notch's
+/// missed-click and thumbnail-cursor logic must not run here).
+final class PlainFirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class PreviewController {
     static let shared = PreviewController()
     private var window: PreviewWindow?
     private(set) var isOpen = false
+    private var generation = 0
+    private var keyMonitor: Any?
+    /// Set by the open viewer: what Esc, ⌘Z and ⌘⇧Z do.
+    var onEscape: (() -> Void)?
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
 
     func show(_ a: Attachment) {
         guard let img = NSImage(contentsOf: a.url) else { NSWorkspace.shared.open(a.url); return }
@@ -21,24 +33,42 @@ final class PreviewController {
         let w = window ?? makeWindow()
         w.setFrame(screen.frame, display: false)
         let model = PreviewModel(attachment: a, image: img)
-        w.contentView = FirstClickHostingView(rootView: PreviewView(model: model).environment(\.colorScheme, .dark))
+        w.contentView = PlainFirstClickHostingView(rootView: PreviewView(model: model).environment(\.colorScheme, .dark))
+        generation += 1
         isOpen = true
+        w.alphaValue = 1
         w.orderFrontRegardless()
         w.makeKey()
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                guard let self, self.isOpen else { return e }
+                if e.keyCode == 53 { self.onEscape?(); return nil }
+                if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "z" {
+                    if e.modifierFlags.contains(.shift) { self.onRedo?() } else { self.onUndo?() }
+                    return nil
+                }
+                return e
+            }
+        }
     }
 
     func close() {
         guard isOpen, let w = window else { return }
         isOpen = false
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        onEscape = nil; onUndo = nil; onRedo = nil
+        let gen = generation
         NSAnimationContext.runAnimationGroup({ c in
             c.duration = 0.16
             w.animator().alphaValue = 0
-        }, completionHandler: {
+        }, completionHandler: { [weak self] in
+            guard let self, self.generation == gen else { return }   // reopened meanwhile: leave it
             w.orderOut(nil)
             w.alphaValue = 1
             w.contentView = nil
             NSCursor.arrow.set()                    // don't leave the pen / crosshair behind
-            NotchController.shared.focusComposer()
+            // back to the chat box, but only if the notch is still open (never a hidden panel)
+            if NotchController.shared.isExpanded { NotchController.shared.focusComposer() }
         })
     }
 
@@ -164,7 +194,11 @@ struct PreviewView: View {
         .ignoresSafeArea()
         .onAppear { withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { model.appeared = true } }
         .onExitCommand { escape() }
-        .background(KeyCatcher(onEscape: escape, onUndo: undo, onRedo: { model.redo() }))
+        .onAppear {
+            PreviewController.shared.onEscape = escape
+            PreviewController.shared.onUndo = undo
+            PreviewController.shared.onRedo = { model.redo() }
+        }
         .animation(.spring(response: 0.25, dampingFraction: 0.85), value: model.confirmDiscard)
     }
 
@@ -428,32 +462,6 @@ struct MarksCanvas: View {
             }
         }
     }
-}
-
-/// Esc and ⌘Z while the viewer is in front.
-private struct KeyCatcher: NSViewRepresentable {
-    var onEscape: () -> Void
-    var onUndo: () -> Void
-    var onRedo: () -> Void
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView()
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-            guard PreviewController.shared.isOpen else { return e }
-            if e.keyCode == 53 { onEscape(); return nil }
-            if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "z" {
-                if e.modifierFlags.contains(.shift) { onRedo() } else { onUndo() }
-                return nil
-            }
-            return e
-        }
-        return v
-    }
-    func updateNSView(_ v: NSView, context: Context) {}
-    static func dismantleNSView(_ v: NSView, coordinator: Coordinator) {
-        if let m = coordinator.monitor { NSEvent.removeMonitor(m) }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var monitor: Any? }
 }
 
 // MARK: - Zoom cursor

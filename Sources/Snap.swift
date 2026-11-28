@@ -27,6 +27,15 @@ final class SnapController {
     private var mode: Mode = .off
     private var optionTimer: Timer?
     private var optionDownAt: CFTimeInterval?
+    private var armedAt: CFTimeInterval = 0
+    private var suppressedUntil: CFTimeInterval = 0
+
+    /// A shortcut that uses ⌥ just fired: ignore ⌥ until it's been let go.
+    func suppressOption() {
+        suppressedUntil = CACurrentMediaTime() + 0.6
+        optionDownAt = nil
+        if mode == .clipboard && !isSelecting { disarm() }
+    }
 
     /// Starts watching for "⌥ held by itself" (reads modifier state, no key logging).
     func startOptionWatch() {
@@ -42,24 +51,29 @@ final class SnapController {
         guard RunStore.shared.optionDragShots || mode == .clipboard else { optionDownAt = nil; return }
         let mods = NSEvent.modifierFlags.intersection([.command, .option, .control, .shift, .function])
         let now = CACurrentMediaTime()
+        let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         if mode == .clipboard {
             if isSelecting || window?.snapView.isAnimating == true { return }
-            if mods != [.option] { disarm() }
+            // let go of ⌥, added another modifier, or typed something (⌥-characters): not a screenshot
+            if mods != [.option] || sinceKey < now - armedAt { disarm() }
             return
         }
+        if mods.isEmpty { suppressedUntil = min(suppressedUntil, now) }        // ⌥ released: suppression over
+        guard now >= suppressedUntil else { optionDownAt = nil; return }
         guard mods == [.option], NSEvent.pressedMouseButtons == 0 else { optionDownAt = nil; return }
         guard let since = optionDownAt else { optionDownAt = now; return }
         // typing ⌥-characters (é, ©, …) is not a screenshot
-        if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < now - since {
+        if sinceKey < now - since + 0.3 {          // a key just before or during the hold: typing
             optionDownAt = now; return
         }
-        if now - since >= 0.18 { arm() }
+        if now - since >= 0.3 { arm() }
     }
 
     private func arm() {
         let m = NSEvent.mouseLocation
         guard let s = NSScreen.screens.first(where: { NSMouseInRect(m, $0.frame, false) }) ?? NSScreen.main else { return }
         mode = .clipboard
+        armedAt = CACurrentMediaTime()
         screen = s
         let w = window ?? makeWindow()
         w.setFrame(s.frame, display: false)

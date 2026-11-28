@@ -177,7 +177,7 @@ struct NotchShape: Shape {
         func profile(_ x: CGFloat) -> CGFloat {
             let a = body(x), b = drop(x)
             let h = max(k - abs(a - b), 0) / k
-            return max(a, b) + h * h * k / 4
+            return max(a, b) + h * h * k / 4 * min(1, max(a, b) / k)   // no lip where both are ~0
         }
 
         let x0 = min(L, cx - half) - 1, x1 = max(R, cx + half) + 1
@@ -335,7 +335,27 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+/// The text editor behind the notch's text fields, with macOS's word-completion list
+/// (⌥Esc / F5, and what dictation tools sometimes trigger) and inline predictions turned off.
+final class QuietFieldEditor: NSTextView {
+    override func complete(_ sender: Any?) {}                       // no "I / Hey / We / …" list
+    override var isAutomaticTextCompletionEnabled: Bool { get { false } set {} }
+}
+
 final class NotchPanel: NSPanel {
+    private lazy var quietEditor: QuietFieldEditor = {
+        let t = QuietFieldEditor()
+        t.isFieldEditor = true
+        if #available(macOS 14.0, *) { t.inlinePredictionType = .no }
+        return t
+    }()
+
+    /// Every text field in the notch edits through the quiet editor above.
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        if object is NSTextField { return quietEditor }
+        return super.fieldEditor(createFlag, for: object)
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     /// macOS would push the window below the menu bar; it belongs on top of it.
@@ -390,12 +410,12 @@ final class NotchController {
     /// Motion vocabulary. Growing is quick with a hint of overshoot (it feels alive),
     /// shrinking is decisive with no bounce, content comes into focus a beat after the shape.
     private enum Motion {
-        static let grow = Animation.spring(response: 0.34, dampingFraction: 0.76)
-        static let shrink = Animation.spring(response: 0.28, dampingFraction: 0.96)
+        static let grow = Animation.spring(response: 0.38, dampingFraction: 0.84)
+        static let shrink = Animation.spring(response: 0.3, dampingFraction: 0.96)
         static let resize = Animation.spring(response: 0.3, dampingFraction: 0.9)
         static let breathe = Animation.spring(response: 0.3, dampingFraction: 0.7)
-        static let contentIn = Animation.spring(response: 0.3, dampingFraction: 0.92)
-        static let contentOut = Animation.easeIn(duration: 0.08)
+        static let contentIn = Animation.easeOut(duration: 0.24)
+        static let contentOut = Animation.easeOut(duration: 0.09)
         static let contentDelayGrow = 0.07
         static let contentOutDuration = 0.08
         static let contentDelayShrink = 0.14
@@ -498,6 +518,7 @@ final class NotchController {
     /// fade in once it has landed, so nothing heavy is laid out mid-animation.
     func openFull() {
         FullReveal.shared.ready = false
+        lastOpen = CACurrentMediaTime()
         let gen = modeGeneration + 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
             guard let self, self.state == .full, self.modeGeneration >= gen else { return }
@@ -516,7 +537,6 @@ final class NotchController {
 
     /// From the full chat back to the regular panel.
     func backToPanel() {
-        FullReveal.shared.ready = false
         actions += 1
         guard state == .full, let g = NotchGeometry.current() else { return }
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
@@ -799,6 +819,8 @@ final class NotchController {
         guard isExpanded, let g = NotchGeometry.current() else { return }
         lastCollapse = CACurrentMediaTime()
         openedByPush = false
+        inBarSince = nil; pushes.removeAll(); pushBoost = 0
+        PreviewController.shared.close()
         removeDismissMonitors()
         panel?.resignKey()
         if wantsCompact { goCompact(g) } else { goHidden(g) }
@@ -1118,22 +1140,12 @@ final class NotchController {
             ensureContentVisible()
             return
         }
-        // panel ⇄ big chat: no fade to black. The shape morphs, the content stays, the two views
-        // cross over and the chat box glides from one spot to the other.
-        if (state == .expanded && mode == .full) || (state == .full && mode == .expanded), model.mode == state {
-            state = mode
-            modeGeneration += 1
-            updateDragTarget()
-            let anim = mode == .full ? Motion.grow : Motion.resize
-            withAnimation(anim) {
-                model.mode = mode
-                model.contentShown = true
-            }
-            morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
-                  animation: anim, completion: completion)
-            ensureContentVisible()
-            return
-        }
+        // Every change of mode, the same calm choreography:
+        //   1. the old content fades out quickly while the shape starts moving
+        //   2. once it's invisible, the view swaps (and is laid out once, at its final size)
+        //   3. the new content fades in as the shape lands
+        // Nothing vanishes in a single frame, nothing is wiped in by the growing shape, and no view
+        // is re-laid out at a size it isn't meant for.
         state = mode
         modeGeneration += 1
         updateDragTarget()
@@ -1142,29 +1154,30 @@ final class NotchController {
         defer { ensureContentVisible() }
         let from = shapeGlobal
         let growing = from == .zero || target.width * target.height > from.width * from.height + 1
+        let hadContent = model.mode != .hidden && model.contentShown
 
-        if growing || model.mode == .hidden {
+        if hadContent { withAnimation(Motion.contentOut) { model.contentShown = false } }
+        morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
+              animation: growing ? Motion.grow : Motion.shrink, updateContent: false, completion: completion)
+
+        let swap = { [weak self] in
+            guard let self, self.modeGeneration == gen else { return }
             var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) { model.contentShown = false; model.mode = mode }
-            morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
-                  animation: Motion.grow, completion: completion)
-            DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentDelayGrow) { [weak self] in
-                guard let self, self.modeGeneration == gen else { return }
-                withAnimation(Motion.contentIn) { self.model.contentShown = true }
+            withTransaction(t) {
+                self.model.mode = mode
+                self.model.content = self.local(target)
             }
+        }
+        if hadContent {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentOutDuration + 0.01, execute: swap)
         } else {
-            withAnimation(Motion.contentOut) { model.contentShown = false }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentOutDuration) { [weak self] in
-                guard let self, self.modeGeneration == gen else { return }
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { self.model.mode = mode }
-                self.morph(to: target, finalCanvas: finalCanvas, bottom: bottom, ear: ear, earY: earY,
-                           animation: Motion.shrink, completion: completion)
-                DispatchQueue.main.asyncAfter(deadline: .now() + Motion.contentDelayShrink) { [weak self] in
-                    guard let self, self.modeGeneration == gen else { return }
-                    withAnimation(Motion.contentIn) { self.model.contentShown = true }
-                }
-            }
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { model.contentShown = false }
+            swap()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (growing ? 0.19 : 0.15)) { [weak self] in
+            guard let self, self.modeGeneration == gen else { return }
+            withAnimation(Motion.contentIn) { self.model.contentShown = true }
         }
     }
 
@@ -1183,7 +1196,7 @@ final class NotchController {
     }
 
     private func morph(to target: NSRect, finalCanvas: NSRect?, bottom: CGFloat, ear: CGFloat, earY: CGFloat = 0,
-                       animation: Animation, animateContent: Bool = false, completion: (() -> Void)? = nil) {
+                       animation: Animation, updateContent: Bool = true, completion: (() -> Void)? = nil) {
         let p = ensurePanel()
         let wasVisible = p.isVisible
         var from = shapeGlobal
@@ -1201,9 +1214,8 @@ final class NotchController {
         if !wasVisible { p.orderFrontRegardless() }
 
         shapeGlobal = target
-        if !animateContent { model.content = local(target) }
+        if updateContent { model.content = local(target) }
         withAnimation(animation) {
-            if animateContent { model.content = local(target) }
             model.shape = local(target)
             model.bottomRadius = bottom
             model.earRadius = ear
@@ -1228,6 +1240,7 @@ final class NotchController {
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
             self?.engaged()
             if PreviewController.shared.isOpen { return e }                            // the viewer handles its keys
+            if e.keyCode == 96 { return nil }   // F5 (the dictation key): text fields turn it into a word-completion list
             if e.keyCode == 48, e.modifierFlags.contains(.control) {                     // ⌃Tab / ⌃⇧Tab
                 self?.cycleChat(backwards: e.modifierFlags.contains(.shift))
                 return nil
@@ -1303,8 +1316,7 @@ struct NotchRootView: View {
                             y: model.content.minY + contentShift.height - model.shape.minY)
             }
             .frame(width: stretchedWidth, height: stretchedHeight, alignment: .topLeading)
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: max(0, model.bottomRadius - 2),
-                                              bottomTrailingRadius: max(0, model.bottomRadius - 2), style: .continuous))
+            .clipShape(BodyClip(inset: model.earRadius, radius: max(0, model.bottomRadius - 2)))
             .offset(x: shapeX, y: model.shape.minY)
         }
         .frame(width: model.canvas.width, height: model.canvas.height, alignment: .topLeading)
@@ -1345,6 +1357,22 @@ struct NotchRootView: View {
                     .transition(.opacity)
             }
         }
+    }
+}
+
+/// The black body without its ears: content is clipped to this, so nothing can ever show
+/// outside the shape (a plain rectangle let content peek past the curved sides mid-morph).
+struct BodyClip: Shape {
+    var inset: CGFloat
+    var radius: CGFloat
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(inset, radius) }
+        set { inset = newValue.first; radius = newValue.second }
+    }
+    func path(in r: CGRect) -> Path {
+        let b = r.insetBy(dx: min(inset, r.width / 4), dy: 0)
+        let k = min(radius, b.width / 2, b.height / 2)
+        return UnevenRoundedRectangle(bottomLeadingRadius: k, bottomTrailingRadius: k, style: .continuous).path(in: b)
     }
 }
 
@@ -1959,7 +1987,7 @@ struct ConversationView: View {
         }
     }
 
-    private static let mdCache = NSCache<NSString, MDBox>()
+    private static let mdCache: NSCache<NSString, MDBox> = { let c = NSCache<NSString, MDBox>(); c.countLimit = 300; return c }()
     final class MDBox { let v: AttributedString; init(_ v: AttributedString) { self.v = v } }
 
     /// Parsed once per text: parsing on every frame of an animation made the big chat stutter.
@@ -2099,6 +2127,7 @@ struct AttachmentThumb: View {
     let attachment: Attachment
     @ObservedObject var chat = QuickChat.shared
     @State private var hover = false
+    @State private var instance = UUID()       // panel and big chat can both show it for a moment
 
     var body: some View {
         let s = attachment.pixelSize
@@ -2138,10 +2167,10 @@ struct AttachmentThumb: View {
         .background(GeometryReader { p in
             let f = p.frame(in: .global)
             Color.clear
-                .onAppear { ThumbCursor.set(attachment.id, f) }
-                .onChange(of: f) { _, nf in ThumbCursor.set(attachment.id, nf) }
+                .onAppear { ThumbCursor.set(instance, f) }
+                .onChange(of: f) { _, nf in ThumbCursor.set(instance, nf) }
         })
-        .onDisappear { ThumbCursor.remove(attachment.id) }
+        .onDisappear { ThumbCursor.remove(instance) }
     }
 }
 
@@ -2380,9 +2409,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey = HotKey(id: 1, keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey)) {
             NotchController.shared.toggle()
         }
-        chord = ModifierChord { NotchController.shared.toggle() }
+        chord = ModifierChord { SnapController.shared.suppressOption(); NotchController.shared.toggle() }
         // ⌥Space too (free once Claude's own quick-entry shortcut is turned off)
         altSpace = HotKey(id: 2, keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) {
+            SnapController.shared.suppressOption()          // ⌥ is still down: that's not a screenshot
             NotchController.shared.toggle()
         }
         BackgroundCursor.enable()
