@@ -9,7 +9,9 @@ DEST="$HOME/Applications/AI NOTCH.app"
 OLD="$HOME/Applications/Claude Runs.app"          # the app's earlier name
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-# quit the running copy (if any, under either name) and wait until it's gone
+# stop the launchd-supervised copy first (else killing it looks like a crash and it restarts),
+# then quit any other running copy (under either name) and wait until it's gone
+launchctl bootout "gui/$(id -u)/com.marco.ainotch" 2>/dev/null || true
 pkill -f "AI NOTCH.app/Contents/MacOS/AINotch" 2>/dev/null || true
 pkill -f "Claude Runs.app/Contents/MacOS/ClaudeRuns" 2>/dev/null || true
 for _ in $(seq 1 30); do

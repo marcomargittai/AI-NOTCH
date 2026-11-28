@@ -124,7 +124,14 @@ final class SnapController {
         NSCursor.arrow.set()
         guard let w = window else { return }
         if w.snapView.isAnimating { return }      // let a flying thumbnail land; it orders out itself
-        w.orderOut(nil)
+        // stop catching clicks at once, but take the window away after the closing animation
+        // (removing a full-screen window mid-animation cost frames)
+        w.ignoresMouseEvents = true
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.mode == .off, self.generation == gen else { return }
+            w.orderOut(nil)
+        }
     }
 
     /// The frame you're dragging, in global coordinates (nil when there is none).

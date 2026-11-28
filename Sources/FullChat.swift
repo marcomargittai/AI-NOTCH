@@ -20,6 +20,8 @@ final class TranscriptLoader: ObservableObject {
 
     @Published private(set) var messages: [HistoryMessage] = []
     @Published private(set) var loading = false
+    /// The current chat's transcript has been read at least once (even if it had nothing to show).
+    @Published private(set) var settled = false
     private(set) var path: String?
     private var mtime: Date?
     private var timer: Timer?
@@ -32,6 +34,7 @@ final class TranscriptLoader: ObservableObject {
         path = p
         mtime = nil
         messages = []
+        settled = (p == nil)
         reload()
     }
 
@@ -60,6 +63,7 @@ final class TranscriptLoader: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.path == p else { return }
                 self.loading = false
+                self.settled = true
                 if msgs != self.messages { self.messages = msgs }
             }
         }
@@ -76,42 +80,58 @@ final class TranscriptLoader: ObservableObject {
         return nil
     }
 
-    /// Keeps the last 120 messages. Skips system wrappers (`<…>`), tool calls/results,
+    /// The last ~120 messages. Reads only the end of the file (transcripts grow to tens of MB,
+    /// mostly tool output) and walks it backwards, decoding only lines that can hold a message,
+    /// and stops as soon as it has enough. Skips system wrappers (`<…>`), tool calls/results,
     /// thinking, meta and side-chain entries; merges back-to-back replies from Claude.
-    static func parse(path: String) -> [HistoryMessage] {
-        guard let data = FileManager.default.contents(atPath: path),
-              let text = String(data: data, encoding: .utf8) else { return [] }
-        var out: [HistoryMessage] = []
-        var n = 0
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            // cheap pre-filter: only user / assistant lines are worth decoding
-            guard line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\"") else { continue }
-            guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+    static func parse(path: String, limit: Int = 120) -> [HistoryMessage] {
+        guard let h = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        let chunk: UInt64 = 4_000_000
+        let start = size > chunk ? size - chunk : 0
+        try? h.seek(toOffset: start)
+        guard var data = try? h.readToEnd() else { return [] }
+        if start > 0, let nl = data.firstIndex(of: 0x0A) { data = data.subdata(in: data.index(after: nl)..<data.endIndex) }
+
+        let userTag = Data("\"type\":\"user\"".utf8), asstTag = Data("\"type\":\"assistant\"".utf8)
+        let toolResult = Data("\"tool_result\"".utf8)
+        var picked: [(fromUser: Bool, text: String)] = []      // newest first
+        var end = data.endIndex
+        while end > data.startIndex, picked.count < limit * 2 {
+            let lineStart = data[data.startIndex..<end].lastIndex(of: 0x0A).map { data.index(after: $0) } ?? data.startIndex
+            let line = data[lineStart..<end]
+            end = lineStart > data.startIndex ? data.index(before: lineStart) : data.startIndex
+            guard !line.isEmpty else { continue }
+            let isUser = line.range(of: userTag) != nil
+            guard isUser || line.range(of: asstTag) != nil else { continue }
+            if isUser, line.range(of: toolResult) != nil { continue }   // tool output: never shown, often huge
+            guard let o = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = o["type"] as? String, type == "user" || type == "assistant",
                   (o["isMeta"] as? Bool) != true, (o["isSidechain"] as? Bool) != true,
                   let msg = o["message"] as? [String: Any] else { continue }
-
             var parts: [String] = []
-            if let s = msg["content"] as? String {
-                parts = [s]
-            } else if let blocks = msg["content"] as? [[String: Any]] {
+            if let s = msg["content"] as? String { parts = [s] }
+            else if let blocks = msg["content"] as? [[String: Any]] {
                 parts = blocks.compactMap { b in b["type"] as? String == "text" ? b["text"] as? String : nil }
             }
-            let cleaned = parts
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let cleaned = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && !$0.hasPrefix("<") && !$0.hasPrefix("[Request interrupted") }
             guard !cleaned.isEmpty else { continue }
-            let body = cleaned.joined(separator: "\n\n")
-            let fromUser = type == "user"
+            picked.append((type == "user", cleaned.joined(separator: "\n\n")))
+        }
 
-            if let last = out.last, !last.fromUser, !fromUser {
-                out[out.count - 1].text += "\n\n" + body
+        var out: [HistoryMessage] = []
+        var n = 0
+        for p in picked.reversed() {
+            if let last = out.last, !last.fromUser, !p.fromUser {
+                out[out.count - 1].text += "\n\n" + p.text
             } else {
                 n += 1
-                out.append(HistoryMessage(id: n, fromUser: fromUser, text: body))
+                out.append(HistoryMessage(id: n, fromUser: p.fromUser, text: p.text))
             }
         }
-        return Array(out.suffix(120))
+        return Array(out.suffix(limit))
     }
 }
 
@@ -231,7 +251,7 @@ struct FullChatView: View {
     private var conversation: some View {
         VStack(spacing: 10) {
             header
-            if !reveal.ready {
+            if !reveal.ready || (chat.target != nil && history.messages.isEmpty && !history.settled && chat.items.isEmpty) {
                 skeletonBars([420, 360, 0, 300, 460, 380, 0, 240], height: 12, spacing: 14)
                     .padding(.horizontal, 18).padding(.top, 10)
             } else {

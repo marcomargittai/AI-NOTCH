@@ -231,6 +231,10 @@ final class NotchModel: ObservableObject {
     /// The size the shape is heading to when you drag it up (the panel from the big chat,
     /// the notch from the panel): it narrows toward it as you pull.
     @Published var dragTarget: CGSize = .zero
+    /// Where the panel lives (window coordinates). The panel is built once and kept alive,
+    /// hidden, while the notch is closed: building it and focusing its text box on every open
+    /// cost ~100 ms mid-animation (measured), which was the stutter.
+    @Published var panelFrame: CGRect = .zero
 
     /// Width while dragged: pulling up narrows it toward `dragTarget`, pulling down or sideways
     /// widens it a touch, like a drop of water getting heavier.
@@ -287,6 +291,7 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     private var showingCustomCursor = false
 
     private func applyCursor(_ e: NSEvent) {
+        guard NotchController.shared.isExpanded else { return }     // the hidden panel's thumbnails don't count
         let p = convert(e.locationInWindow, from: nil)
         let topLeft = isFlipped ? p : NSPoint(x: p.x, y: bounds.height - p.y)
         if let c = ThumbCursor.cursor(at: topLeft) {
@@ -374,6 +379,7 @@ final class NotchController {
     private var hoveringAlert = false
 
     var isExpanded: Bool { state == .expanded || state == .full }
+    var currentMode: NotchMode { state }
     /// Bumped by every click-driven action, so the window can tell whether SwiftUI handled a click.
     private(set) var actions = 0
 
@@ -786,6 +792,8 @@ final class NotchController {
     private var lastOpen: CFTimeInterval = 0
 
     func expand() {
+        let t0 = CACurrentMediaTime()
+        defer { FrameMeter.shared.mark("expand()", (CACurrentMediaTime() - t0) * 1000) }
         actions += 1
         guard let g = NotchGeometry.current() else { return }
         if !isExpanded { lastOpen = CACurrentMediaTime() }
@@ -793,7 +801,9 @@ final class NotchController {
         alertQueue.removeAll()
         model.geo = g
         guard !isExpanded else { focusComposer(); return }
+        let t1 = CACurrentMediaTime()
         chat.applyDefaultTarget(store.latestRun)
+        FrameMeter.shared.mark("defaultTarget", (CACurrentMediaTime() - t1) * 1000)
         model.stretch = 0
         model.dragX = 0
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
@@ -822,6 +832,16 @@ final class NotchController {
 
     /// While open, dragging anywhere else on this screen frames a screenshot for the chat.
     private func activateSnap(_ g: NotchGeometry) {
+        // Putting a full-screen window up is real work for the window server: do it once the
+        // opening animation is over, not during it (measured: it cost frames).
+        let gen = modeGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, self.isExpanded, self.modeGeneration == gen else { return }
+            self.activateSnapNow(g)
+        }
+    }
+
+    private func activateSnapNow(_ g: NotchGeometry) {
         guard let s = NSScreen.screens.first(where: { $0.frame == g.screen }) ?? NSScreen.main else { return }
         SnapController.shared.activate(on: s)
     }
@@ -852,6 +872,8 @@ final class NotchController {
         if state == .full { store.markSeen(list[next]) }
         focusComposer()
     }
+
+    func debugToggleFull() { state == .full ? backToPanel() : (isExpanded ? openFull() : expand()) }
 
     /// What dragging up shrinks toward: the panel from the big chat, the notch from the panel.
     private func updateDragTarget() {
@@ -1103,6 +1125,10 @@ final class NotchController {
         let r = model.geo.map { stage($0) } ?? requested
         guard r != canvasRect || panel == nil else { return }
         canvasRect = r
+        if let g = model.geo {
+            let e = expandedRect(g)
+            model.panelFrame = local(NSRect(x: e.minX, y: g.notch.maxY - maxPanelHeight(g), width: e.width, height: maxPanelHeight(g)))
+        }
         model.canvas = r.size
         if let g = model.geo { model.hotZone = local(hotZoneRect(g)) }
         ensurePanel().setFrame(r, display: true)
@@ -1138,6 +1164,7 @@ final class NotchController {
         //   3. the new content fades in as the shape lands
         // Nothing vanishes in a single frame, nothing is wiped in by the growing shape, and no view
         // is re-laid out at a size it isn't meant for.
+        FrameMeter.shared.measure("\(state) → \(mode)", on: panel?.contentView)
         state = mode
         modeGeneration += 1
         updateDragTarget()
@@ -1300,6 +1327,16 @@ struct NotchRootView: View {
             // bottom-rounded rectangle. (Masking with the custom notch shape and blurring the
             // content cost an extra full render pass every frame: that was the stutter.)
             ZStack(alignment: .topLeading) {
+                if let g = model.geo {
+                    let active = model.mode == .expanded
+                    PanelView(model: model, geo: g)     // same inputs every time: never rebuilt on open/close
+                        .frame(width: model.panelFrame.width, height: model.panelFrame.height, alignment: .top)
+                        .opacity(active && model.contentShown ? Double(max(0, 1 + model.stretch / 110)) : 0)
+                        .scaleEffect(active && model.contentShown ? 1 : 0.97, anchor: .top)
+                        .allowsHitTesting(active)
+                        .offset(x: model.panelFrame.minX + contentShift.width - shapeX,
+                                y: model.panelFrame.minY + contentShift.height - model.shape.minY)
+                }
                 content
                     .frame(width: model.content.width, height: model.content.height, alignment: .top)
                     .opacity(model.contentShown ? Double(max(0, 1 + model.stretch / 110)) : 0)
@@ -1340,9 +1377,7 @@ struct NotchRootView: View {
             case .alert(let a):
                 AlertView(alert: a, geo: g)
             case .expanded:
-                PanelView(model: model, geo: g)
-                    .environment(\.composerSpace, composerSpace)
-                    .transition(.opacity)
+                Color.clear                       // the panel itself is always there (see panelFrame)
             case .full:
                 FullChatView(model: model, geo: g)
                     .environment(\.composerSpace, composerSpace)
@@ -1676,6 +1711,7 @@ private struct PanelHeightKey: PreferenceKey {
 
 struct PanelView: View {
     let model: NotchModel                    // not observed: see ComposerFocus
+    @ObservedObject var crash = CrashReporter.shared
     @ObservedObject var store = RunStore.shared
     @ObservedObject var chat = QuickChat.shared
     let geo: NotchGeometry
@@ -1687,10 +1723,11 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             topBand
+            if crash.pending != nil { crashBanner }
             if !hooksInstalled { setupBanner }
             if !otherRuns.isEmpty { RunsList(runs: otherRuns) }
             if chat.hasConversation { ConversationView() }
-            Composer(model: model)
+            Composer(model: model, inPanel: true)
             if otherRuns.isEmpty && !chat.hasConversation {
                 Text("⌥Space  ·  ⌘N new chat  ·  esc")
                     .font(.system(size: 10, weight: .medium))
@@ -1726,6 +1763,27 @@ struct PanelView: View {
         .frame(height: geo.notch.height)
         .padding(.horizontal, -PanelView.side)          // reach the panel's edges
         .padding(.trailing, 24)
+    }
+
+    /// After a crash (the app restarted itself): offer to send the details.
+    private var crashBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 15)).foregroundStyle(Color.needsYou)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("AI NOTCH crashed and restarted").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
+                Text("Send the details so it can be fixed. Opens a GitHub issue; nothing is sent without you.")
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(2)
+            }
+            Spacer()
+            Button("Report") { crash.report() }.buttonStyle(PillButtonStyle())
+            Button { crash.dismiss() } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.5))
+                    .frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Dismiss")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.07)))
     }
 
     private var setupBanner: some View {
@@ -1778,7 +1836,6 @@ struct SettingsMenu: View {
             .pickerStyle(.inline)
             Divider()
             Toggle("Sound", isOn: $store.soundEnabled)
-            Toggle("Hold ⌥ and Drag to Copy a Screenshot", isOn: $store.optionDragShots)
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { LoginItem.set($0); login = LoginItem.isOn }))
             Divider()
             Text("Open with ⌥Space · ⌃Tab switches chats")
@@ -2000,6 +2057,9 @@ struct ConversationView: View {
 
 struct Composer: View {
     let model: NotchModel                    // not observed: see ComposerFocus
+    /// Which one this is: the small panel's or the big chat's. Only the visible one takes the
+    /// keyboard; asked at focus time, so switching views doesn't rebuild anything.
+    var inPanel = false
     @ObservedObject private var focus = ComposerFocus.shared
     @Environment(\.composerSpace) private var space
     @ObservedObject var chat = QuickChat.shared
@@ -2041,12 +2101,15 @@ struct Composer: View {
         }
 
         .onChange(of: focus.token) { _, _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
+            let state = NotchController.shared.currentMode
+            guard inPanel ? state == .expanded : state == .full else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { if !focused { focused = true } }
         }
         .onAppear {
             if chat.folder == FileManager.default.homeDirectoryForCurrentUser.path, let f = store.recentFolders.first {
                 chat.folder = f
             }
+            // built once (hidden) at launch: take focus now, so opening never has to
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { focused = true }
         }
     }
@@ -2389,6 +2452,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var altSpace: HotKey?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // run under launchd so a crash restarts us; this copy steps aside for the supervised one
+        if Watchdog.handOff() { exit(0) }
+        if Watchdog.inCrashLoop() { Watchdog.markCleanExit(); exit(0) }
+
         // one instance: a newly launched copy replaces an older one
         let me = ProcessInfo.processInfo.processIdentifier
         for app in NSRunningApplication.runningApplications(withBundleIdentifier: ownBundleID)
@@ -2408,7 +2475,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotchController.shared.toggle()
         }
         BackgroundCursor.enable()
-        SnapController.shared.startOptionWatch()
         // keep the installed hook script in step with the app's bundled copy
         if HookInstaller.isInstalled, let bundled = Bundle.main.url(forResource: "hook", withExtension: "sh"),
            let a = try? Data(contentsOf: bundled), let b = try? Data(contentsOf: HookInstaller.hookURL), a != b {
@@ -2425,9 +2491,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NotchController.shared.showAlert(AlertInfo(run: r, kind: .finished))
             }
         }
-        if !HookInstaller.isInstalled || CommandLine.arguments.contains("--open") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { NotchController.shared.expand() }
+        DebugHooks.install()
+        CrashReporter.shared.check()
+        if Watchdog.crashedLastTime && CrashReporter.shared.pending == nil {
+            // macOS writes the crash report a few seconds after the crash: look again
+            for delay in [3.0, 8.0, 20.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard CrashReporter.shared.pending == nil else { return }
+                    CrashReporter.shared.check()
+                    if CrashReporter.shared.pending != nil { NotchController.shared.expand() }
+                }
+            }
         }
+        if !HookInstaller.isInstalled || CommandLine.arguments.contains("--open") || CrashReporter.shared.pending != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NotchController.shared.expand() }
+        }
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        Watchdog.markCleanExit()               // a normal quit: launchd leaves it quit
     }
 }
 

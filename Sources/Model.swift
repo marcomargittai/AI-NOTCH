@@ -255,7 +255,18 @@ final class RunStore: ObservableObject {
     }
 
     /// Project folders for a new chat: ones used today plus everything the Claude app knows.
+    private var foldersCache: (at: Date, list: [String])?
+
+    /// Cached for a few seconds: the panel's "talking to" menu asks for it on every redraw,
+    /// and building it touches ~100 session files (that cost frames while the notch opened).
     var allRecentFolders: [String] {
+        if let c = foldersCache, Date().timeIntervalSince(c.at) < 8 { return c.list }
+        let list = buildAllRecentFolders()
+        foldersCache = (Date(), list)
+        return list
+    }
+
+    private func buildAllRecentFolders() -> [String] {
         var out = recentFolders
         for (p, _) in ClaudeAppSessions.recentFolders() where !out.contains(p) {
             if FileManager.default.fileExists(atPath: p) { out.append(p) }

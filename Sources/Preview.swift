@@ -26,6 +26,9 @@ final class PreviewController {
     var onEscape: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
+    var onScroll: ((CGFloat, CGFloat) -> Bool)?     // two-finger pan while zoomed in
+    var onResetZoom: (() -> Void)?
+    private var scrollMonitor: Any?
 
     func show(_ a: Attachment) {
         guard let img = NSImage(contentsOf: a.url) else { NSWorkspace.shared.open(a.url); return }
@@ -47,7 +50,14 @@ final class PreviewController {
                     if e.modifierFlags.contains(.shift) { self.onRedo?() } else { self.onUndo?() }
                     return nil
                 }
+                if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "0" { self.onResetZoom?(); return nil }
                 return e
+            }
+        }
+        if scrollMonitor == nil {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                guard let self, self.isOpen, let f = self.onScroll else { return e }
+                return f(e.scrollingDeltaX, e.scrollingDeltaY) ? nil : e
             }
         }
     }
@@ -56,7 +66,8 @@ final class PreviewController {
         guard isOpen, let w = window else { return }
         isOpen = false
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
-        onEscape = nil; onUndo = nil; onRedo = nil
+        if let m = scrollMonitor { NSEvent.removeMonitor(m); scrollMonitor = nil }
+        onEscape = nil; onUndo = nil; onRedo = nil; onScroll = nil; onResetZoom = nil
         let gen = generation
         NSAnimationContext.runAnimationGroup({ c in
             c.duration = 0.16
@@ -116,6 +127,10 @@ final class PreviewModel: ObservableObject {
     @Published var typing: (at: CGPoint, text: String)?
     @Published var appeared = false
     @Published var confirmDiscard = false
+    @Published var zoom: CGFloat = 1            // pinch to zoom (1…6)
+    @Published var zoomAnchor: UnitPoint = .center
+    @Published var pan: CGSize = .zero
+    var zoomAtPinchStart: CGFloat = 1
     @Published private(set) var undoStack: [[Mark]] = []
     @Published private(set) var redoStack: [[Mark]] = []
     var current: Attachment
@@ -179,7 +194,32 @@ struct PreviewView: View {
                         if let t = model.typing { textField(t, fit) }
                     }
                     .frame(width: fit.width, height: fit.height)
+                    // zoomed as one piece, so drawing stays exactly under the pen
+                    .scaleEffect(model.zoom, anchor: model.zoomAnchor)
+                    .offset(model.pan)
+                    .frame(width: fit.width, height: fit.height)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(MagnifyGesture()
+                        .onChanged { v in
+                            if model.zoom <= 1.001 { model.zoomAnchor = v.startAnchor }
+                            model.zoom = min(6, max(1, model.zoomAtPinchStart * v.magnification))
+                        }
+                        .onEnded { _ in
+                            model.zoomAtPinchStart = model.zoom
+                            if model.zoom < 1.03 { resetZoom() }
+                        })
+                    .onAppear {
+                        PreviewController.shared.onScroll = { dx, dy in
+                            guard model.zoom > 1.01 else { return false }
+                            // keep at least part of the picture in view
+                            let lx = fit.width * (model.zoom - 1) / 2 + 40, ly = fit.height * (model.zoom - 1) / 2 + 40
+                            model.pan = CGSize(width: min(lx, max(-lx, model.pan.width + dx)),
+                                               height: min(ly, max(-ly, model.pan.height + dy)))
+                            return true
+                        }
+                        PreviewController.shared.onResetZoom = { resetZoom() }
+                    }
                     .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
 
                     toolbar
@@ -296,16 +336,18 @@ struct PreviewView: View {
                 Circle().fill(model.color).frame(width: 20, height: 20)
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
                     .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("Colour")
+            .modifier(ToolbarHover())
+            .help("Ink color")
             Button { model.weight = (model.weight + 1) % 3 } label: {
                 Capsule().fill(Color.white.opacity(0.9))
                     .frame(width: 20, height: [2.0, 4.0, 7.0][model.weight])
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())                 // the whole button, not just the line
             }
-            .buttonStyle(.plain).help("Line width")
+            .buttonStyle(.plain).modifier(ToolbarHover()).help("Line width")
             if !model.undoStack.isEmpty || !model.redoStack.isEmpty {
                 plainIcon("arrow.uturn.backward", "Undo (⌘Z)", enabled: !model.undoStack.isEmpty) { undo() }
                 plainIcon("arrow.uturn.forward", "Redo (⌘⇧Z)", enabled: !model.redoStack.isEmpty) { model.redo() }
@@ -321,6 +363,7 @@ struct PreviewView: View {
                 .padding(.horizontal, 14).frame(height: 34)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(model.marks.isEmpty ? 0.06 : 0.14)))
                 .disabled(model.marks.isEmpty && model.typing == nil)
+                .help("Save the drawing onto the picture")
             plainIcon("xmark", "Close", enabled: true) { requestClose() }
         }
         .animation(.spring(response: 0.25, dampingFraction: 0.85), value: model.undoStack.isEmpty && model.redoStack.isEmpty)
@@ -338,7 +381,9 @@ struct PreviewView: View {
                 .frame(width: 34, height: 34)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!enabled).help(help)
+        .buttonStyle(.plain).disabled(!enabled)
+        .modifier(ToolbarHover())
+        .help(help)
         .transition(.scale(scale: 0.6).combined(with: .opacity))
     }
 
@@ -381,7 +426,9 @@ struct PreviewView: View {
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(model.tool == t ? Color(red: 0.3, green: 0.45, blue: 0.9).opacity(0.22) : .clear))
         }
-        .buttonStyle(.plain).help(help)
+        .buttonStyle(.plain)
+        .modifier(ToolbarHover())
+        .help(help)
     }
 
     // MARK: actions
@@ -396,6 +443,13 @@ struct PreviewView: View {
     private func requestClose() {
         if model.confirmDiscard { return }
         if model.hasUnsaved { model.confirmDiscard = true } else { PreviewController.shared.close() }
+    }
+
+    private func resetZoom() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            model.zoom = 1; model.pan = .zero; model.zoomAnchor = .center
+        }
+        model.zoomAtPinchStart = 1
     }
 
     private func undo() {
@@ -422,6 +476,17 @@ struct PreviewView: View {
         model.image = img
         model.marks = []
         PreviewController.shared.close()            // saved: back to the chat box
+    }
+}
+
+/// A soft grey rounded background under a toolbar button while the cursor is over it.
+private struct ToolbarHover: ViewModifier {
+    @State private var hover = false
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(hover ? 0.1 : 0)))
+            .animation(.easeOut(duration: 0.12), value: hover)
+            .onHover { hover = $0 }
     }
 }
 
