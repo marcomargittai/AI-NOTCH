@@ -232,9 +232,20 @@ final class RunStore: ObservableObject {
 
     /// Recently used project folders, newest first (for the quick-chat folder picker).
     /// The chat you most recently sent a message to (outside the quick chat).
+    /// The chat the box replies to by default: among chats you've actually written in (only
+    /// those reach us, through the hooks), the one you most recently wrote in *or looked at*.
+    /// Just browsing an old chat in Claude never makes it the default; viewing one you've been
+    /// working with does.
     var latestRun: Run? {
         runs.values.filter { !$0.isQuickChat && $0.startedAt > .distantPast }
-            .max { $0.startedAt < $1.startedAt }
+            .max { Self.lastTouched($0) < Self.lastTouched($1) }
+    }
+
+    /// Last time you wrote in this chat, or looked at it in the Claude app (whichever is later).
+    static func lastTouched(_ r: Run) -> Double {
+        let wrote = r.startedAt.timeIntervalSince1970
+        let looked = ClaudeAppSessions.lastFocusedAt(r.hostSession) ?? 0
+        return max(wrote, looked)
     }
 
     /// Chats to continue, most recent first.

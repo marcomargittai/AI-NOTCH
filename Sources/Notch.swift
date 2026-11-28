@@ -245,6 +245,12 @@ final class NotchModel: ObservableObject {
     }
 }
 
+/// Whether the big chat shows its real content yet (false = skeleton while it opens).
+final class FullReveal: ObservableObject {
+    static let shared = FullReveal()
+    @Published var ready = true
+}
+
 final class ComposerFocus: ObservableObject {
     static let shared = ComposerFocus()
     @Published var token = 0
@@ -472,7 +478,15 @@ final class NotchController {
     }
 
     /// Pull the open panel far enough and it drops open into the full chat.
+    /// While the shape grows the big chat shows a light skeleton; the real list and messages
+    /// fade in once it has landed, so nothing heavy is laid out mid-animation.
     func openFull() {
+        FullReveal.shared.ready = false
+        let gen = modeGeneration + 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
+            guard let self, self.state == .full, self.modeGeneration >= gen else { return }
+            withAnimation(.easeOut(duration: 0.22)) { FullReveal.shared.ready = true }
+        }
         actions += 1
         guard let g = NotchGeometry.current() else { return }
         model.geo = g
@@ -486,6 +500,7 @@ final class NotchController {
 
     /// From the full chat back to the regular panel.
     func backToPanel() {
+        FullReveal.shared.ready = false
         actions += 1
         guard state == .full, let g = NotchGeometry.current() else { return }
         go(.expanded, to: expandedRect(g), finalCanvas: bigCanvas(g), bottom: 22, ear: 12, earY: stripEarY(g))
@@ -1307,11 +1322,11 @@ struct NotchRootView: View {
             case .expanded:
                 PanelView(model: model, geo: g)
                     .environment(\.composerSpace, composerSpace)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                    .transition(.opacity)
             case .full:
                 FullChatView(model: model, geo: g)
                     .environment(\.composerSpace, composerSpace)
-                    .transition(.opacity.combined(with: .scale(scale: 1.02, anchor: .top)))
+                    .transition(.opacity)
             }
         }
     }
@@ -1988,7 +2003,7 @@ struct Composer: View {
                 .fill(Color.white.opacity(0.09)))
             .animation(.spring(response: 0.32, dampingFraction: 0.78), value: chat.attachments)
         }
-        .modifier(GlideBetweenViews(space: space))
+
         .onChange(of: focus.token) { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
         }

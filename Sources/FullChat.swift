@@ -119,6 +119,7 @@ final class TranscriptLoader: ObservableObject {
 
 struct FullChatView: View {
     let model: NotchModel                    // not observed: see ComposerFocus
+    @ObservedObject var reveal = FullReveal.shared
     @ObservedObject var store = RunStore.shared
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var history = TranscriptLoader.shared
@@ -139,14 +140,27 @@ struct FullChatView: View {
         }
         .padding(.bottom, 22)
         .background(DragSurface())
-        .onAppear {
-            // let the opening animation run first, then load (parsing mid-animation dropped frames)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
-                TranscriptLoader.shared.follow(chat.target); TranscriptLoader.shared.start()
-            }
-        }
+        .onAppear { if reveal.ready { startLoading() } }
+        .onChange(of: reveal.ready) { _, r in if r { startLoading() } }   // only once it has opened
         .onDisappear { TranscriptLoader.shared.stop() }
         .onChange(of: chat.target?.id) { _, _ in TranscriptLoader.shared.follow(chat.target) }
+    }
+
+    private func startLoading() {
+        TranscriptLoader.shared.follow(chat.target)
+        TranscriptLoader.shared.start()
+    }
+
+    /// Grey placeholder bars while the big chat opens.
+    private func skeletonBars(_ widths: [CGFloat], height: CGFloat, spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(Array(widths.enumerated()), id: \.offset) { _, w in
+                RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+                    .frame(width: w, height: height)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     /// Level with the notch: clicking here closes, the menu sits at the right.
@@ -190,6 +204,9 @@ struct FullChatView: View {
                 .foregroundStyle(.white.opacity(0.3))
                 .padding(.horizontal, 10).padding(.top, 6)
 
+            if !reveal.ready {
+                skeletonBars([150, 120, 160, 110, 140], height: 26, spacing: 10).padding(.leading, 10).padding(.top, 4)
+            } else {
             GeometryReader { box in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 2) {
@@ -199,6 +216,8 @@ struct FullChatView: View {
                     .frame(minHeight: box.size.height, alignment: .top)
                     .background(DragSurface())
                 }
+            }
+            .transition(.opacity)
             }
         }
         .padding(.leading, 2).padding(.trailing, 10)
@@ -212,6 +231,10 @@ struct FullChatView: View {
     private var conversation: some View {
         VStack(spacing: 10) {
             header
+            if !reveal.ready {
+                skeletonBars([420, 360, 0, 300, 460, 380, 0, 240], height: 12, spacing: 14)
+                    .padding(.horizontal, 18).padding(.top, 10)
+            } else {
             ScrollViewReader { proxy in
               GeometryReader { box in
                 ScrollView(.vertical, showsIndicators: false) {
@@ -261,6 +284,8 @@ struct FullChatView: View {
                 .onChange(of: history.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: chat.items) { _, _ in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: chat.status) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            }
+            .transition(.opacity)
             }
             Composer(model: model)
                 .padding(.leading, 16)
