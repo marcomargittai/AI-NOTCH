@@ -1,4 +1,4 @@
-// Claude Runs — quick chat: talk to Claude Code from the notch without opening a window.
+// AI NOTCH — quick chat: talk to Claude Code from the notch without opening a window.
 //
 // Runs the Claude Code CLI headless (`claude -p --output-format stream-json`) in the
 // chosen project folder and streams the answer back. Follow-ups use `--resume`.

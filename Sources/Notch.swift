@@ -1,4 +1,4 @@
-// Claude Runs — the notch: one black shape that morphs between
+// AI NOTCH — the notch: one black shape that morphs between
 //   hidden   → tucked inside the notch
 //   compact  → a small wing on the right: ring with the running count, red dot for finished
 //   alert    → grows down briefly: "✓ <chat> finished"
@@ -1766,7 +1766,7 @@ struct SettingsMenu: View {
                 Button("Connect to Claude Code") { try? HookInstaller.install(); hooksInstalled = HookInstaller.isInstalled }
             }
             Divider()
-            Button("Quit Claude Runs") { NSApp.terminate(nil) }
+            Button("Quit AI NOTCH") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
@@ -2418,7 +2418,7 @@ struct ClaudeRunsApp: App {
 }
 
 func dlog(_ s: String) {
-    if ProcessInfo.processInfo.environment["CLAUDE_RUNS_DEBUG"] != nil { FileHandle.standardError.write(("[runs] " + s + "\n").data(using: .utf8)!) }
+    if ProcessInfo.processInfo.environment["AI_NOTCH_DEBUG"] != nil || ProcessInfo.processInfo.environment["CLAUDE_RUNS_DEBUG"] != nil { FileHandle.standardError.write(("[runs] " + s + "\n").data(using: .utf8)!) }
 }
 
 // MARK: - Colors

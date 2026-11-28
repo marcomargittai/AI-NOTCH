@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Runs — Claude Code hook.
+# AI NOTCH — Claude Code hook.
 # Usage (from ~/.claude/settings.json): hook.sh <EventName>
 # Appends one JSON line per event to ~/.claude/menubar/sessions/<session_id>.jsonl.
 # The menu bar app tails that folder. Must stay fast and must never fail the session.

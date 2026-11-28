@@ -1,4 +1,4 @@
-// Claude Runs — the full chat: pull the open panel further down and the notch drops open
+// AI NOTCH — the full chat: pull the open panel further down and the notch drops open
 // into a large view with your recent chats on the left and the real conversation on the right.
 
 import SwiftUI

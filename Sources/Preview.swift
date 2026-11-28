@@ -1,4 +1,4 @@
-// Claude Runs — look at a screenshot big, and draw on it.
+// AI NOTCH — look at a screenshot big, and draw on it.
 //
 // Click a thumbnail in the chat box: the screen dims and the picture opens in the middle,
 // with a close button and a pencil beside it. The pencil brings up a small drawing bar

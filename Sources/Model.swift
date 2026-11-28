@@ -1,4 +1,4 @@
-// Claude Runs — model and tracking.
+// AI NOTCH — model and tracking.
 //
 // Data comes from hook.sh (installed as Claude Code hooks), which appends one JSON
 // line per hook event to ~/.claude/menubar/sessions/<session_id>.jsonl.

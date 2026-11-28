@@ -1,4 +1,4 @@
-# Claude Runs
+# AI NOTCH
 
 A tiny macOS companion for [Claude Code](https://claude.com/claude-code) that lives in your MacBook's notch.
 
@@ -22,7 +22,7 @@ Works with chats in the Claude desktop app (Code tab) and with `claude` in any t
 ## Build and run
 
 ```bash
-./install.sh      # builds, replaces ~/Applications/Claude Runs.app, registers it and starts it
+./install.sh      # builds, replaces ~/Applications/AI NOTCH.app, registers it and starts it
 ```
 
 On first launch the panel opens and offers **Connect to Claude Code**. This installs a small hook script to `~/.claude/menubar/hook.sh` and registers it in `~/.claude/settings.json` (a backup is written next to it as `settings.json.claude-runs-backup`). Turn on **Open at Login** from the **…** menu in the panel.
@@ -32,7 +32,7 @@ On first launch the panel opens and offers **Connect to Claude Code**. This inst
 ```
 Claude Code ──hooks──▶ ~/.claude/menubar/hook.sh ──▶ ~/.claude/menubar/sessions/<session>.jsonl
                                                                │
-                                              Claude Runs tails these files
+                                              AI NOTCH tails these files
 ```
 
 | Hook | What the app does with it |
@@ -58,13 +58,13 @@ Everything stays on your Mac, and the app makes no network requests of its own. 
 All sizes come from the screen's real notch (`NSScreen.safeAreaInsets` / `auxiliaryTopLeftArea`), so any notch size works. Without a notch, the same shape hangs from the middle of the menu bar. To try other shapes on your own Mac:
 
 ```bash
-open ~/Applications/"Claude Runs.app" --args --simulate-notch=none   # or small, large
+open ~/Applications/"AI NOTCH.app" --args --simulate-notch=none   # or small, large
 ```
 
 ## Debugging
 
 ```bash
-CLAUDE_RUNS_DEBUG=1 ~/Applications/"Claude Runs.app"/Contents/MacOS/ClaudeRuns
+AI_NOTCH_DEBUG=1 ~/Applications/"AI NOTCH.app"/Contents/MacOS/AINotch
 ```
 
 ## Disclaimer
