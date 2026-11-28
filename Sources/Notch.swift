@@ -282,10 +282,26 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
         super.cursorUpdate(with: e)
         applyCursor(e)
     }
+    /// Whether we put a custom cursor up: then leaving its area must put the arrow back
+    /// ourselves (SwiftUI only resets cursors it set).
+    private var showingCustomCursor = false
+
     private func applyCursor(_ e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let topLeft = isFlipped ? p : NSPoint(x: p.x, y: bounds.height - p.y)
-        ThumbCursor.cursor(at: topLeft)?.set()
+        if let c = ThumbCursor.cursor(at: topLeft) {
+            c.set()
+            showingCustomCursor = c != NSCursor.arrow
+        } else if showingCustomCursor {
+            NSCursor.arrow.set()
+            showingCustomCursor = false
+            window?.invalidateCursorRects(for: self)   // let AppKit re-apply e.g. the text field's I-beam
+        }
+    }
+
+    override func mouseExited(with e: NSEvent) {
+        super.mouseExited(with: e)
+        if showingCustomCursor { NSCursor.arrow.set(); showingCustomCursor = false }
     }
 
     // Safety net under SwiftUI: right after the notch swaps its content (every open and close),

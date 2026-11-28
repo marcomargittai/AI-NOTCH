@@ -37,6 +37,7 @@ final class PreviewController {
             w.orderOut(nil)
             w.alphaValue = 1
             w.contentView = nil
+            NSCursor.arrow.set()                    // don't leave the pen / crosshair behind
             NotchController.shared.focusComposer()
         })
     }
