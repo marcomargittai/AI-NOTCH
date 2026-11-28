@@ -11,7 +11,7 @@ A tiny macOS companion for [Claude Code](https://claude.com/claude-code) that li
 - **Quiet mode.** In the **…** menu, *When a Chat Finishes → Just a White Dot* skips the banner: the spinning ring just contracts into a small white dot.
 - **Stays out of the way.** It doesn't notify you about a chat you're already looking at, and it works in full-screen apps.
 
-Works with chats in the Claude desktop app (Code tab) and with `claude` in any terminal.
+Works with chats in the Claude desktop app (Code tab) and with `claude` in any terminal, and also shows **Codex** and **Cursor** agent chats (running and finished; Codex also "needs you"). Chats from all three can run at the same time.
 
 ## Requirements
 

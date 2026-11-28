@@ -1878,6 +1878,7 @@ struct RunRow: View {
     let run: Run
     @ObservedObject var chat = QuickChat.shared
     @State private var hover = false
+    @State private var replyHover = false        // the ↩ button itself, not the whole row
 
     private var selected: Bool { chat.target?.id == run.id }
 
@@ -1906,6 +1907,8 @@ struct RunRow: View {
             .buttonStyle(.plain)
             .help("Open this chat")
 
+            // talk to this chat from the box below (Claude Code chats only)
+            if run.isClaude {
             // talk to this chat from the box below
             Button {
                 withAnimation(.spring(duration: 0.25)) {
@@ -1914,16 +1917,19 @@ struct RunRow: View {
                 NotchController.shared.focusComposer()
             } label: {
                 ZStack {
-                    Circle().fill(Color.white.opacity(selected ? 0.95 : (hover ? 0.12 : 0.0)))
+                    Circle().fill(Color.white.opacity(selected ? 0.95 : (replyHover ? 0.14 : 0.0)))
                     Image(systemName: "arrowshape.turn.up.left.fill")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(selected ? Color.black : Color.white.opacity(hover ? 0.75 : 0.3))
+                        .foregroundStyle(selected ? Color.black : Color.white.opacity(replyHover ? 0.85 : (hover ? 0.5 : 0.3)))
                 }
                 .frame(width: 24, height: 24)
                 .contentShape(Circle())
+                .onHover { replyHover = $0 }
+                .animation(.easeOut(duration: 0.12), value: replyHover)
             }
             .buttonStyle(.plain)
             .help(selected ? "Stop replying to this chat" : "Reply to this chat from here")
+            }
         }
         .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -2480,6 +2486,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let a = try? Data(contentsOf: bundled), let b = try? Data(contentsOf: HookInstaller.hookURL), a != b {
             try? HookInstaller.install()
         }
+        // Codex and Cursor too, once Claude Code is connected (adds itself if they appear later)
+        if HookInstaller.isInstalled { HookInstaller.installOthers() }
         if CommandLine.arguments.contains("--demo-alert") {
             var r = Run(id: "demo-alert")
             r.title = "Fix the timeline scrubbing jitter"

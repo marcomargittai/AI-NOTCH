@@ -29,6 +29,8 @@ struct Run: Identifiable, Equatable {
     var transcriptPath = ""
     var pid: Int32 = 0
     var seen = true
+    /// Which agent: "claude" (Claude Code), "codex" or "cursor".
+    var tool = "claude"
     var waitingSince: Date?           // when it started asking for your OK
     var waitSeen = false              // you've looked at it since: no more amber
 
@@ -36,6 +38,9 @@ struct Run: Identifiable, Equatable {
     var needsYou: Bool { state == .waiting && !waitSeen }
 
     var isQuickChat: Bool { bundle == ownBundleID }
+    /// Claude Code chats can be continued from the notch; Codex and Cursor ones are only shown.
+    var isClaude: Bool { tool == "claude" }
+    var toolName: String { tool == "codex" ? "Codex" : tool == "cursor" ? "Cursor" : "Claude" }
 
     var project: String {
         if cwd.isEmpty { return "Claude" }
@@ -46,7 +51,10 @@ struct Run: Identifiable, Equatable {
     /// Big line: the chat's name (falls back to the project if the chat has none yet).
     var headline: String { title.isEmpty ? project : title }
     /// Small line: the project / repo.
-    var subline: String { title.isEmpty ? sourceLabel : project }
+    var subline: String {
+        if !isClaude { return title.isEmpty ? sourceLabel : "\(project) · \(toolName)" }   // say which agent
+        return title.isEmpty ? sourceLabel : project
+    }
 
     var duration: TimeInterval {
         let end = state == .finished ? (finishedAt ?? Date()) : Date()
@@ -55,6 +63,24 @@ struct Run: Identifiable, Equatable {
 
     var sourceLabel: String {
         if isQuickChat { return "Quick chat" }
+        if tool == "cursor" { return "Cursor" }
+        if tool == "codex" { return bundle == "com.openai.codex" || bundle.isEmpty ? "Codex" : "Codex · " + terminalName }
+        return claudeSourceLabel
+    }
+
+    private var terminalName: String {
+        switch bundle {
+        case "com.apple.Terminal": return "Terminal"
+        case "com.googlecode.iterm2": return "iTerm"
+        case "com.microsoft.VSCode": return "VS Code"
+        case "com.todesktop.230313mzl4w4u92": return "Cursor"
+        case "dev.warp.Warp-Stable": return "Warp"
+        case "com.mitchellh.ghostty": return "Ghostty"
+        default: return "Terminal"
+        }
+    }
+
+    private var claudeSourceLabel: String {
         if !hostSession.isEmpty || bundle == claudeBundleID { return "Claude app" }
         switch bundle {
         case "com.apple.Terminal": return "Terminal"
@@ -237,7 +263,7 @@ final class RunStore: ObservableObject {
     /// Just browsing an old chat in Claude never makes it the default; viewing one you've been
     /// working with does.
     var latestRun: Run? {
-        runs.values.filter { !$0.isQuickChat && $0.startedAt > .distantPast }
+        runs.values.filter { !$0.isQuickChat && $0.isClaude && $0.startedAt > .distantPast }
             .max { Self.lastTouched($0) < Self.lastTouched($1) }
     }
 
@@ -250,7 +276,7 @@ final class RunStore: ObservableObject {
 
     /// Chats to continue, most recent first.
     var recentChats: [Run] {
-        runs.values.filter { !$0.isQuickChat && $0.startedAt > .distantPast }
+        runs.values.filter { !$0.isQuickChat && $0.isClaude && $0.startedAt > .distantPast }
             .sorted { $0.startedAt > $1.startedAt }
     }
 
@@ -455,6 +481,8 @@ final class RunStore: ObservableObject {
         let before = r
         r.lastEventAt = ts
         if let cwd = payload["cwd"] as? String, !cwd.isEmpty { r.cwd = cwd }
+        else if let c = obj["cwd_hint"] as? String, !c.isEmpty { r.cwd = c }     // Cursor: first workspace folder
+        if let t = obj["tool"] as? String, !t.isEmpty { r.tool = t }
         if let t = payload["transcript_path"] as? String, !t.isEmpty { r.transcriptPath = t }
         if let b = obj["bundle"] as? String, !b.isEmpty { r.bundle = b }
         if let h = obj["host_session"] as? String, !h.isEmpty { r.hostSession = h }
@@ -485,6 +513,12 @@ final class RunStore: ObservableObject {
                 cancelAlert(sid)
             }
             r.turnOpen = true
+
+        case "PermissionRequest":                      // Codex asking for your OK
+            if r.state != .waiting { r.waitingSince = ts; r.waitSeen = isLookingAt(r) }
+            r.state = .waiting
+            r.turnOpen = true
+            if primed && !isLookingAt(r) { onAlert?(r, .waiting) }
 
         case "Notification":
             let type = payload["notification_type"] as? String ?? ""
@@ -577,6 +611,15 @@ final class RunStore: ObservableObject {
     func open(_ r: Run) {
         markSeen(r)
         if r.isQuickChat { onOpenQuickChat?(); return }
+        if r.tool == "cursor", let cursor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.todesktop.230313mzl4w4u92") {
+            // open that project's window in Cursor (brings it to the front if it's already open)
+            if !r.cwd.isEmpty {
+                NSWorkspace.shared.open([URL(fileURLWithPath: r.cwd, isDirectory: true)], withApplicationAt: cursor, configuration: NSWorkspace.OpenConfiguration())
+            } else {
+                NSWorkspace.shared.openApplication(at: cursor, configuration: .init())
+            }
+            return
+        }
         if !r.hostSession.isEmpty, var c = URLComponents(string: "claude://code/continue") {
             c.queryItems = [URLQueryItem(name: "session", value: r.hostSession)]
             if let url = c.url { NSWorkspace.shared.open(url); return }
@@ -668,6 +711,73 @@ enum HookInstaller {
         root["hooks"] = hooks
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .withoutEscapingSlashes])
         try out.write(to: settingsURL, options: .atomic)
+        installOthers()
+    }
+
+    // MARK: Codex and Cursor
+
+    static let codexHooksURL = home.appendingPathComponent(".codex/hooks.json")
+    static let cursorHooksURL = home.appendingPathComponent(".cursor/hooks.json")
+    /// Codex uses Claude Code's event names (plus PermissionRequest for "needs you").
+    static let codexEvents = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop"]
+    /// Cursor's own names; hook.sh translates them. (Cursor has no "needs your OK" event.)
+    static let cursorEvents = ["beforeSubmitPrompt", "preToolUse", "postToolUse", "stop", "sessionEnd"]
+
+    private static func ours(_ cmd: Any?) -> Bool { ((cmd as? String) ?? "").contains(".claude/menubar/hook.sh") }
+
+    /// Adds our hook to Codex and Cursor, if they're installed. Keeps everyone else's hooks,
+    /// writes a backup next to each file once, and never throws: a problem here must not
+    /// break the Claude Code setup.
+    static func installOthers() {
+        let fm = FileManager.default
+        let script = hookURL.path                         // absolute: no "~" expansion assumed
+        if fm.fileExists(atPath: codexHooksURL.deletingLastPathComponent().path) {
+            var root = readJSON(codexHooksURL)
+            var hooks = root["hooks"] as? [String: Any] ?? [:]
+            for ev in codexEvents {
+                var groups = ((hooks[ev] as? [[String: Any]]) ?? []).compactMap { g -> [String: Any]? in
+                    var g = g
+                    let kept = ((g["hooks"] as? [[String: Any]]) ?? []).filter { !ours($0["command"]) }
+                    if kept.isEmpty { return nil }
+                    g["hooks"] = kept
+                    return g
+                }
+                groups.append(["hooks": [["type": "command", "command": "\(script) \(ev) codex", "timeout": 5]]])
+                hooks[ev] = groups
+            }
+            root["hooks"] = hooks
+            writeJSON(root, to: codexHooksURL)
+        }
+        if fm.fileExists(atPath: cursorHooksURL.deletingLastPathComponent().path) {
+            var root = readJSON(cursorHooksURL)
+            if root["version"] == nil { root["version"] = 1 }
+            var hooks = root["hooks"] as? [String: Any] ?? [:]
+            for ev in cursorEvents {
+                var list = ((hooks[ev] as? [[String: Any]]) ?? []).filter { !ours($0["command"]) }
+                list.append(["command": "\(script) \(ev) cursor"])
+                hooks[ev] = list
+            }
+            root["hooks"] = hooks
+            writeJSON(root, to: cursorHooksURL)
+        }
+    }
+
+    /// Whether Codex / Cursor are set up (for the menu).
+    static func installedIn(_ url: URL) -> Bool {
+        guard let d = try? Data(contentsOf: url), let s = String(data: d, encoding: .utf8) else { return false }
+        return s.contains(".claude/menubar/hook.sh")
+    }
+
+    private static func readJSON(_ url: URL) -> [String: Any] {
+        guard let d = try? Data(contentsOf: url) else { return [:] }
+        let backup = url.appendingPathExtension("ai-notch-backup")
+        if !FileManager.default.fileExists(atPath: backup.path) { try? d.write(to: backup) }
+        return (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+    }
+
+    private static func writeJSON(_ o: [String: Any], to url: URL) {
+        guard let out = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]) else { return }
+        try? out.write(to: url, options: .atomic)
     }
 }
 
