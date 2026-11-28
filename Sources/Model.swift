@@ -267,6 +267,17 @@ final class RunStore: ObservableObject {
             .max { Self.lastTouched($0) < Self.lastTouched($1) }
     }
 
+    /// The Claude chat on your screen right now (Claude app in front), if it's one we know.
+    var chatOnScreen: Run? {
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeBundleID,
+              let h = ClaudeAppSessions.focusedSessionId() else { return nil }
+        return runs.values.first { $0.hostSession == h && $0.isClaude && !$0.isQuickChat }
+    }
+
+    /// Who the chat box talks to when the notch opens: the chat you're looking at, else the one
+    /// you most recently wrote in or looked at.
+    var defaultReplyTarget: Run? { chatOnScreen ?? latestRun }
+
     /// Last time you wrote in this chat, or looked at it in the Claude app (whichever is later).
     static func lastTouched(_ r: Run) -> Double {
         let wrote = r.startedAt.timeIntervalSince1970

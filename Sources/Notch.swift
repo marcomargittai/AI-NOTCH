@@ -526,7 +526,7 @@ final class NotchController {
         guard let g = NotchGeometry.current() else { return }
         model.geo = g
         if !isExpanded { installDismissMonitors() }
-        chat.applyDefaultTarget(store.latestRun)
+        chat.applyDefaultTarget(store.defaultReplyTarget)
         go(.full, to: fullRect(g), finalCanvas: fullCanvas(g), bottom: 26, ear: 14, earY: stripEarY(g))
         activateSnap(g)
         panel?.makeKey()
@@ -802,7 +802,7 @@ final class NotchController {
         model.geo = g
         guard !isExpanded else { focusComposer(); return }
         let t1 = CACurrentMediaTime()
-        chat.applyDefaultTarget(store.latestRun)
+        chat.applyDefaultTarget(store.defaultReplyTarget)
         FrameMeter.shared.mark("defaultTarget", (CACurrentMediaTime() - t1) * 1000)
         model.stretch = 0
         model.dragX = 0

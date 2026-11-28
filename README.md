@@ -67,6 +67,10 @@ open ~/Applications/"AI NOTCH.app" --args --simulate-notch=none   # or small, la
 AI_NOTCH_DEBUG=1 ~/Applications/"AI NOTCH.app"/Contents/MacOS/AINotch
 ```
 
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Disclaimer
 
 Community project, not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.

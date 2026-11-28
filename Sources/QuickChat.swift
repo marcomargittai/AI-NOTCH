@@ -110,9 +110,12 @@ final class QuickChat: ObservableObject {
     }
 
     /// When the panel opens with nothing going on here, aim at the chat you last messaged.
+    /// When the notch opens: aim at the chat you're looking at / last worked in. This also moves
+    /// on from an earlier reply here (that used to pin the box to an old chat), but never while a
+    /// reply is still coming in, or right after you deliberately started a new chat.
     func applyDefaultTarget(_ latest: Run?) {
         defer { explicitNew = false }
-        guard !hasConversation, !isRunning, !explicitNew, let r = latest else { return }
+        guard !isRunning, !explicitNew, let r = latest, target?.id != r.id else { return }
         select(r)
     }
 
