@@ -527,6 +527,7 @@ final class NotchController {
         model.geo = g
         if !isExpanded { installDismissMonitors() }
         chat.applyDefaultTarget(store.defaultReplyTarget)
+        chat.replySeen()
         go(.full, to: fullRect(g), finalCanvas: fullCanvas(g), bottom: 26, ear: 14, earY: stripEarY(g))
         activateSnap(g)
         panel?.makeKey()
@@ -1594,10 +1595,13 @@ struct RunningIndicator: View {
     var size: CGFloat = 12
     var body: some View {
         if store.pulseWhileRunning {
-            Circle().fill(Color.white)
-                .frame(width: 6, height: 6)
-                .phaseAnimator([1.0, 0.28]) { c, o in c.opacity(o) } animation: { _ in .easeInOut(duration: 0.85) }
-                .frame(width: size, height: size)
+            TimelineView(.animation(minimumInterval: 1 / 30)) { t in
+                let phase = t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.7) / 1.7
+                let o = 0.28 + 0.72 * (0.5 + 0.5 * cos(phase * 2 * .pi))      // 1 → 0.28 → 1, eased
+                Circle().fill(Color.white.opacity(o))
+                    .frame(width: 6, height: 6)
+            }
+            .frame(width: size, height: size)
         } else {
             SpinnerRing(size: size)
         }
@@ -1754,7 +1758,16 @@ struct PanelView: View {
     @State private var hooksInstalled = HookInstaller.isInstalled
     @State private var setupError: String?
 
-    private var otherRuns: [Run] { (store.running + store.finished).filter { !$0.isQuickChat } }
+    /// The chats in the list. Your last message from here shows as an ordinary row (in place of
+    /// the chat it went to) while it's being answered and until you've seen the answer.
+    private var otherRuns: [Run] {
+        var list = (store.running + store.finished).filter { !$0.isQuickChat }
+        if let r = chat.reply, r.state == .running || !r.seen {
+            list.removeAll { $0.id == r.id }
+            list.insert(r, at: 0)
+        }
+        return list
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1766,7 +1779,6 @@ struct PanelView: View {
                 if crash.pending != nil { crashBanner }
                 if !hooksInstalled { setupBanner }
                 if !otherRuns.isEmpty { RunsList(runs: otherRuns) }
-                if chat.isRunning || chat.hasConversation { SentLine() }   // the conversation itself lives in the big chat
             }
             // kept alive (it holds the keyboard focus that makes opening instant), just folded away
             Composer(model: model, inPanel: true)
@@ -1931,9 +1943,14 @@ struct RunRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Button {
-                NotchController.shared.collapse()
-                RunStore.shared.markSeen(run)
-                RunStore.shared.open(run)
+                if chat.reply?.id == run.id && (run.state == .running || !run.seen) {
+                    if chat.target?.id != run.id { chat.choose(run) } else { chat.keepTarget() }
+                    NotchController.shared.openFull()              // your message from here: see it in the big chat
+                } else {
+                    NotchController.shared.collapse()
+                    RunStore.shared.markSeen(run)
+                    RunStore.shared.open(run)
+                }
             } label: {
                 HStack(spacing: 11) {
                     indicator.frame(width: 18, height: 18)
@@ -2009,38 +2026,6 @@ struct RunRow: View {
 }
 
 // MARK: conversation
-
-/// The small panel doesn't show the conversation (that's the big chat's job): just one quiet
-/// line saying your message is being answered, or was, with a way to open it.
-struct SentLine: View {
-    @ObservedObject var chat = QuickChat.shared
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if chat.isRunning {
-                RunningIndicator(size: 11)
-                Text(chat.status ?? "Working…")
-            } else if chat.items.last?.kind == .error {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color(nsColor: .needsYou))
-                Text("Didn't go through")
-            } else {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.white.opacity(0.5))
-                Text("Replied")
-            }
-            Spacer(minLength: 6)
-            Button("Open chat") { NotchController.shared.openFull() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.6))
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(.white.opacity(0.5))
-        .lineLimit(1)
-        .padding(.horizontal, 6)
-        .contentShape(Rectangle())
-        .onTapGesture { NotchController.shared.openFull() }
-    }
-}
 
 struct ConversationView: View {
     @ObservedObject var chat = QuickChat.shared
@@ -2269,8 +2254,10 @@ struct Composer: View {
         } label: {
             ZStack {
                 Circle().fill(Color.white.opacity(chat.isRunning || !empty ? 0.95 : 0.12))
-                Image(systemName: chat.isRunning ? "stop.fill" : "arrow.up")
-                    .font(.system(size: chat.isRunning ? 9 : 12, weight: .bold))
+                Image(systemName: chat.justSent ? "checkmark" : chat.isRunning ? "stop.fill" : "arrow.up")
+                    .font(.system(size: chat.justSent ? 11 : chat.isRunning ? 9 : 12, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .animation(.easeOut(duration: 0.15), value: chat.justSent)
                     .foregroundStyle(chat.isRunning || !empty ? Color.black : Color.white.opacity(0.4))
             }
             .frame(width: 26, height: 26)

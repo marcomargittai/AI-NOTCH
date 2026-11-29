@@ -102,9 +102,24 @@ final class QuickChat: ObservableObject {
     /// Set when you deliberately start a new chat (⌘N or the menu); until the panel opens
     /// again, it stays a new chat instead of jumping back to your last chat.
     private(set) var explicitNew = false
+
+    /// Your last message from the notch, shown in the panel as an ordinary chat row: working
+    /// while Claude answers, then finished (blue dot) until you look at it. It outlives switching
+    /// chats, like any other finished chat.
+    @Published private(set) var reply: Run?
+    /// A moment of "sent" on the send button.
+    @Published private(set) var justSent = false
+
+    func replySeen() {
+        guard reply?.state == .finished, reply?.seen == false else { return }
+        reply?.seen = true
+    }
     /// Set when you pick a chat yourself (⌘K, the menu, ⌃Tab): opening the big chat right
     /// after keeps it instead of jumping back to the chat on screen.
     private(set) var explicitPick = false
+
+    /// Keep talking to the current chat when the big chat opens next.
+    func keepTarget() { explicitPick = true }
 
     /// You chose this chat: talk to it.
     func choose(_ run: Run) {
@@ -294,6 +309,16 @@ final class QuickChat: ObservableObject {
             items.append(ChatItem(kind: .note, text: "Continuing from “\(t.headline)”. The original chat stays as it is."))
         }
         items.append(ChatItem(kind: .user, text: text, images: pics.map(\.thumb)))
+        var r = target ?? Run(id: "notch-quick-chat")
+        if target == nil { r.title = "Quick chat"; r.cwd = folder }
+        r.state = .running
+        r.failed = false
+        r.seen = false
+        r.startedAt = Date()
+        r.finishedAt = nil
+        reply = r
+        justSent = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.justSent = false }
         status = "Thinking…"
         isRunning = true
         gotResult = false
@@ -317,6 +342,9 @@ final class QuickChat: ObservableObject {
         if let path = Self.loginPath { env["PATH"] = path }
         else { env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
         for k in env.keys where k.hasPrefix("CLAUDE_CODE_") || k == "CLAUDECODE" { env[k] = nil }
+        // the hook marks the chat as ours by this (else it shows up as a second, separate row).
+        // Started by launchd (the crash watchdog), the app doesn't have it set on its own.
+        env["__CFBundleIdentifier"] = ownBundleID
         p.environment = env
 
         let out = Pipe(), err = Pipe(), inp = Pipe()
@@ -476,6 +504,11 @@ final class QuickChat: ObservableObject {
         }
         // drop an empty assistant bubble (e.g. stopped before any text)
         if let last = items.last, last.kind == .assistant, last.text.isEmpty { items.removeLast() }
+        reply?.state = .finished
+        reply?.finishedAt = Date()
+        reply?.failed = items.last?.kind == .error
+        // already looking at it in the big chat: nothing new to point out
+        if NotchController.shared.currentMode == .full { reply?.seen = true }
     }
 
     static func toolLabel(_ name: String, input: [String: Any]?) -> String {
