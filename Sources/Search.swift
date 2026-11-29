@@ -65,9 +65,12 @@ final class ChatSearch: ObservableObject {
         if run.startedAt == .distantPast { run.startedAt = Date(timeIntervalSince1970: h.at) }
         let chat = QuickChat.shared
         if chat.isRunning { return }                        // a reply is still coming in
-        withAnimation(.spring(duration: 0.25)) { chat.select(run) }
-        if NotchController.shared.currentMode == .full { store.markSeen(run) }
-        close()
+        withAnimation(.spring(duration: 0.25)) { chat.choose(run) }
+        store.markSeen(run)
+        close(refocus: false)
+        // show the chat: from the panel, open the big chat on it
+        let n = NotchController.shared
+        if n.currentMode == .expanded { n.openFull() } else { n.focusComposer() }
     }
 
     // MARK: finding

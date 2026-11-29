@@ -871,7 +871,7 @@ final class NotchController {
         let next: Int
         if let i { next = (i + (backwards ? -1 : 1) + list.count) % list.count }
         else { next = backwards ? list.count - 1 : 0 }
-        withAnimation(.spring(duration: 0.25)) { chat.select(list[next]) }
+        withAnimation(.spring(duration: 0.25)) { chat.choose(list[next]) }
         if state == .full { store.markSeen(list[next]) }
         focusComposer()
     }
@@ -1766,7 +1766,7 @@ struct PanelView: View {
                 if crash.pending != nil { crashBanner }
                 if !hooksInstalled { setupBanner }
                 if !otherRuns.isEmpty { RunsList(runs: otherRuns) }
-                if chat.hasConversation { ConversationView() }
+                if chat.isRunning || chat.hasConversation { SentLine() }   // the conversation itself lives in the big chat
             }
             // kept alive (it holds the keyboard focus that makes opening instant), just folded away
             Composer(model: model, inPanel: true)
@@ -2010,6 +2010,38 @@ struct RunRow: View {
 
 // MARK: conversation
 
+/// The small panel doesn't show the conversation (that's the big chat's job): just one quiet
+/// line saying your message is being answered, or was, with a way to open it.
+struct SentLine: View {
+    @ObservedObject var chat = QuickChat.shared
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if chat.isRunning {
+                RunningIndicator(size: 11)
+                Text(chat.status ?? "Working…")
+            } else if chat.items.last?.kind == .error {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color(nsColor: .needsYou))
+                Text("Didn't go through")
+            } else {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.white.opacity(0.5))
+                Text("Replied")
+            }
+            Spacer(minLength: 6)
+            Button("Open chat") { NotchController.shared.openFull() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        .font(.system(size: 11.5))
+        .foregroundStyle(.white.opacity(0.5))
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onTapGesture { NotchController.shared.openFull() }
+    }
+}
+
 struct ConversationView: View {
     @ObservedObject var chat = QuickChat.shared
     @State private var contentHeight: CGFloat = 0
@@ -2135,13 +2167,7 @@ struct Composer: View {
                     }
                 }
                 HStack(alignment: .center, spacing: 8) {
-                    TextField(placeholder, text: $chat.draft, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.white)
-                        .lineLimit(1...8)               // grows with your text, then scrolls
-                        .focused($focused)
-                        .onSubmit { chat.send() }
+                    field
                     sendButton
                 }
                 .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
@@ -2163,6 +2189,42 @@ struct Composer: View {
             }
             // built once (hidden) at launch: take focus now, so opening never has to
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { focused = true }
+        }
+    }
+
+    /// The text box. It grows with your text up to ~8 lines, then scrolls. The scrolling is
+    /// done by a scroll view around it: a text field that scrolls itself draws its text twice,
+    /// one copy over the other, once the text is longer than the box.
+    @State private var fieldHeight: CGFloat = 18
+    private static let maxFieldHeight: CGFloat = 140
+
+    private var field: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: fieldHeight > Self.maxFieldHeight) {
+                TextField(placeholder, text: $chat.draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .focused($focused)
+                    .onSubmit { chat.send() }
+                    .background(GeometryReader { p in
+                        Color.clear.preference(key: FieldHeightKey.self, value: p.size.height)
+                    })
+                Color.clear.frame(height: 0).id("end")
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(max(fieldHeight, 17), Self.maxFieldHeight))
+            .onPreferenceChange(FieldHeightKey.self) { h in
+                if abs(h - fieldHeight) > 0.5 { fieldHeight = h }
+            }
+            .onChange(of: chat.draft) { old, new in
+                // typing or dictating at the end: keep the newest line in view
+                if fieldHeight > Self.maxFieldHeight, new.count > old.count, new.hasPrefix(old) {
+                    proxy.scrollTo("end", anchor: .bottom)
+                }
+            }
         }
     }
 
@@ -2327,7 +2389,7 @@ struct TargetMenu: View {
             if !chats.isEmpty {
                 Section("Continue a chat") {
                     ForEach(Array(chats)) { r in
-                        Button { chat.select(r); NotchController.shared.focusComposer() } label: {
+                        Button { chat.choose(r); NotchController.shared.focusComposer() } label: {
                             if chat.target?.id == r.id { Label(Self.short(r.headline, max: 60), systemImage: "checkmark") }
                             else { Text(Self.short(r.headline, max: 60)) }
                         }
@@ -2589,4 +2651,10 @@ extension Color {
     static let needsYou = Color(nsColor: .needsYou)
     /// "Ready": the same blue as the unread dot in the Claude app.
     static let finishedDot = Color(nsColor: .systemBlue)
+}
+
+/// Height of the composer's text (see Composer.field).
+struct FieldHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

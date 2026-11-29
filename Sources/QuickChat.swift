@@ -102,6 +102,15 @@ final class QuickChat: ObservableObject {
     /// Set when you deliberately start a new chat (⌘N or the menu); until the panel opens
     /// again, it stays a new chat instead of jumping back to your last chat.
     private(set) var explicitNew = false
+    /// Set when you pick a chat yourself (⌘K, the menu, ⌃Tab): opening the big chat right
+    /// after keeps it instead of jumping back to the chat on screen.
+    private(set) var explicitPick = false
+
+    /// You chose this chat: talk to it.
+    func choose(_ run: Run) {
+        select(run)
+        explicitPick = true
+    }
 
     func startNewChat(in folder: String? = nil) {
         newChat()
@@ -114,8 +123,8 @@ final class QuickChat: ObservableObject {
     /// on from an earlier reply here (that used to pin the box to an old chat), but never while a
     /// reply is still coming in, or right after you deliberately started a new chat.
     func applyDefaultTarget(_ latest: Run?) {
-        defer { explicitNew = false }
-        guard !isRunning, !explicitNew, let r = latest, target?.id != r.id else { return }
+        defer { explicitNew = false; explicitPick = false }
+        guard !isRunning, !explicitNew, !explicitPick, let r = latest, target?.id != r.id else { return }
         select(r)
     }
 
