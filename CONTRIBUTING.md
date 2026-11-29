@@ -1,10 +1,10 @@
-# Contributing to AI NOTCH
+# Contributing to Notcha
 
 Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Report a bug or a crash
 
-- **Crash:** after a crash, AI NOTCH restarts itself and offers a **Report** button. It opens a pre-filled issue here with the crash details. Add what you were doing, if you know.
+- **Crash:** after a crash, Notcha restarts itself and offers a **Report** button. It opens a pre-filled issue here with the crash details. Add what you were doing, if you know.
 - **Bug:** open an issue with the **Bug report** template: what you did, what you expected, what happened, and your Mac model and macOS version. A screenshot or screen recording helps a lot.
 
 ## Suggest an idea
@@ -21,7 +21,7 @@ Open an issue with the **Feature idea** template. Describe the moment you'd use 
    Requirements: macOS 14+, Apple silicon, Xcode command line tools (`xcode-select --install`).
 3. For logs while you work:
    ```bash
-   AI_NOTCH_DEBUG=1 ~/Applications/"AI NOTCH.app"/Contents/MacOS/AINotch
+   NOTCHA_DEBUG=1 ~/Applications/"Notcha.app"/Contents/MacOS/Notcha
    ```
 4. Open a pull request: what it changes, why, and how you checked it (screenshots for anything visual).
 

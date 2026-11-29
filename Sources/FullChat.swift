@@ -1,4 +1,4 @@
-// AI NOTCH — the full chat: pull the open panel further down and the notch drops open
+// Notcha — the full chat: pull the open panel further down and the notch drops open
 // into a large view with your recent chats on the left and the real conversation on the right.
 
 import SwiftUI
@@ -143,6 +143,7 @@ struct FullChatView: View {
     @ObservedObject var store = RunStore.shared
     @ObservedObject var chat = QuickChat.shared
     @ObservedObject var history = TranscriptLoader.shared
+    @ObservedObject var search = ChatSearch.shared
     let geo: NotchGeometry
     @State private var hooksInstalled = HookInstaller.isInstalled
 
@@ -160,6 +161,21 @@ struct FullChatView: View {
         }
         .padding(.bottom, 22)
         .background(DragSurface())
+        .overlay(alignment: .top) {
+            if search.isOpen {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.55)
+                        .contentShape(Rectangle())
+                        .onTapGesture { search.close() }
+                    ChatSearchView(maxRows: 9)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black))
+                        .shadow(color: .black.opacity(0.6), radius: 24, y: 8)
+                        .frame(width: 520)
+                        .padding(.top, geo.notch.height + 26)
+                }
+                .transition(.opacity)
+            }
+        }
         .onAppear { if reveal.ready { startLoading() } }
         .onChange(of: reveal.ready) { _, r in if r { startLoading() } }   // only once it has opened
         .onDisappear { TranscriptLoader.shared.stop() }

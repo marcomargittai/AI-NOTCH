@@ -1,4 +1,4 @@
-// AI NOTCH — quick chat: talk to Claude Code from the notch without opening a window.
+// Notcha — quick chat: talk to Claude Code from the notch without opening a window.
 //
 // Runs the Claude Code CLI headless (`claude -p --output-format stream-json`) in the
 // chosen project folder and streams the answer back. Follow-ups use `--resume`.
@@ -279,6 +279,8 @@ final class QuickChat: ObservableObject {
         clearingForSend = false
         attachments = []
         notice = nil
+        // a push-opened notch closes once the message is on its way and the cursor is outside
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { NotchController.shared.hoverCheck() }
         if items.isEmpty, let t = target {
             items.append(ChatItem(kind: .note, text: "Continuing from “\(t.headline)”. The original chat stays as it is."))
         }

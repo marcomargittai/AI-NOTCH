@@ -1,6 +1,6 @@
 ---
 name: Feature idea
-about: Suggest something AI NOTCH could do
+about: Suggest something Notcha could do
 labels: idea
 ---
 

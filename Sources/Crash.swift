@@ -1,4 +1,4 @@
-// AI NOTCH — staying up, and hearing about it when it didn't.
+// Notcha — staying up, and hearing about it when it didn't.
 //
 // Watchdog: the app runs as a launchd job with KeepAlive on failure, so a crash restarts it
 // within a couple of seconds, while quitting it from the menu (a clean exit) keeps it quit.
@@ -23,7 +23,7 @@ enum Watchdog {
     private static var skip: Bool {
         let env = ProcessInfo.processInfo.environment
         let args = CommandLine.arguments
-        return env["AI_NOTCH_DEBUG"] != nil || env["CLAUDE_RUNS_DEBUG"] != nil
+        return env["NOTCHA_DEBUG"] != nil || env["AI_NOTCH_DEBUG"] != nil || env["CLAUDE_RUNS_DEBUG"] != nil
             || args.contains("--no-watchdog") || args.contains("--demo-alert") || args.contains("--open")
             || args.contains(where: { $0.hasPrefix("--simulate-notch") })
     }
@@ -87,7 +87,7 @@ enum Watchdog {
 
 final class CrashReporter: ObservableObject {
     static let shared = CrashReporter()
-    static let repo = "https://github.com/marcomargittai/AI-NOTCH"
+    static let repo = "https://github.com/marcomargittai/Notcha"
 
     /// The crash to offer reporting for (nil = nothing new).
     @Published private(set) var pending: URL?
@@ -107,7 +107,7 @@ final class CrashReporter: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(at: reportsDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         let ours = files.filter {
             let n = $0.lastPathComponent
-            return (n.hasPrefix("AINotch-") || n.hasPrefix("ClaudeRuns-")) && n.hasSuffix(".ips")
+            return (n.hasPrefix("Notcha-") || n.hasPrefix("AINotch-") || n.hasPrefix("ClaudeRuns-")) && n.hasSuffix(".ips")
         }
         func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
         guard let newest = ours.max(by: { date($0) < date($1) }), date(newest) > seen else { return }
@@ -136,7 +136,7 @@ final class CrashReporter: ObservableObject {
               let nl = text.firstIndex(of: "\n"),
               let header = try? JSONSerialization.jsonObject(with: Data(text[..<nl].utf8)) as? [String: Any],
               let body = try? JSONSerialization.jsonObject(with: Data(text[text.index(after: nl)...].utf8)) as? [String: Any]
-        else { return ("Crash", "AI NOTCH crashed, but the report couldn't be read.") }
+        else { return ("Crash", "Notcha crashed, but the report couldn't be read.") }
 
         let version = header["app_version"] as? String ?? "?"
         let os = header["os_version"] as? String ?? "?"
@@ -156,14 +156,14 @@ final class CrashReporter: ObservableObject {
             let img = (f["imageIndex"] as? Int).flatMap { $0 < images.count ? images[$0]["name"] as? String : nil } ?? "?"
             let sym = (f["symbol"] as? String) ?? "?"
             lines.append("\(img)  \(sym)")
-            if culprit == nil, img == "AINotch" || img == "SwiftUI" || img == "AppKit",
+            if culprit == nil, img == "Notcha" || img == "AINotch" || img == "SwiftUI" || img == "AppKit",
                !sym.hasPrefix("swift::"), !sym.contains("fatalError") {
                 culprit = String(sym.prefix(90))
             }
         }
         let title = "Crash: \(kind.isEmpty ? "unknown" : kind)\(culprit.map { " in \($0)" } ?? "")"
         var md = """
-        AI NOTCH crashed and restarted.
+        Notcha crashed and restarted.
 
         - Version: \(version)
         - macOS: \(os)

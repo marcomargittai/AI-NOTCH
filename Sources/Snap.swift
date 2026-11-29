@@ -1,4 +1,4 @@
-// AI NOTCH — drag to show Claude something.
+// Notcha — drag to show Claude something.
 //
 // While the notch is open, a transparent layer covers the rest of the screen. Drag anywhere
 // on it: the screen dims, the area you're framing stays bright, and when you let go that
@@ -204,7 +204,7 @@ final class SnapController {
 
         guard CGPreflightScreenCaptureAccess() else {
             window?.snapView.cancelSelection()
-            QuickChat.shared.notice = "To send screenshots, allow AI NOTCH under Screen Recording in System Settings, then reopen it."
+            QuickChat.shared.notice = "To send screenshots, allow Notcha under Screen Recording in System Settings, then reopen it."
             CGRequestScreenCaptureAccess()
             NotchController.shared.focusComposer()
             return

@@ -1,4 +1,4 @@
-// AI NOTCH — the notch: one black shape that morphs between
+// Notcha — the notch: one black shape that morphs between
 //   hidden   → tucked inside the notch
 //   compact  → a small wing on the right: ring with the running count, red dot for finished
 //   alert    → grows down briefly: "✓ <chat> finished"
@@ -724,7 +724,8 @@ final class NotchController {
     // MARK: hover-to-close (only after a push-open)
 
     /// Opened by pushing the cursor up: it's a peek, so it closes again when the cursor leaves
-    /// the notch's shape. A click or a key inside turns it into a normal open notch.
+    /// the notch's shape. A click inside turns it into a normal open notch; typing doesn't: an
+    /// unsent message holds it open, and once it's sent, leaving closes it again.
     private(set) var openedByPush = false
     private var pushOpenedAt: CFTimeInterval = 0
 
@@ -738,6 +739,7 @@ final class NotchController {
         var r = shapeGlobal
         r.size.height += 2
         if r.contains(m) { return }
+        if chat.canSend || ChatSearch.shared.isOpen { return }   // writing or searching: don't lose the moment
         // give it a moment to finish opening under a cursor that's still at the edge
         guard CACurrentMediaTime() - pushOpenedAt > 0.35 else { return }
         dlog("left the push-opened notch → close")
@@ -819,6 +821,7 @@ final class NotchController {
         SnapController.shared.deactivate()
         setSeeThrough(forSelection: nil)
         guard isExpanded, let g = NotchGeometry.current() else { return }
+        ChatSearch.shared.close(refocus: false)
         lastCollapse = CACurrentMediaTime()
         openedByPush = false
         inBarSince = nil; pushes.removeAll(); pushBoost = 0
@@ -1257,9 +1260,25 @@ final class NotchController {
             self?.collapse()
         }) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] e in
-            self?.engaged()
+            // typing doesn't pin a push-opened notch: it stays while a message is unsent, then
+            // closes on hover-out again (see hoverCheck)
             if PreviewController.shared.isOpen { return e }                            // the viewer handles its keys
             if e.keyCode == 96 { return nil }   // F5 (the dictation key): text fields turn it into a word-completion list
+            let search = ChatSearch.shared
+            let cmd = e.modifierFlags.contains(.command)
+            if cmd, e.charactersIgnoringModifiers == "k" { search.toggle(); return nil }   // ⌘K: find a chat
+            if search.isOpen {
+                switch e.keyCode {
+                case 125: search.move(1); return nil                                     // ↓
+                case 126: search.move(-1); return nil                                    // ↑
+                case 36, 76: search.pickSelected(); return nil                           // ↩
+                case 53: search.close(); return nil                                      // esc: back, not shut
+                default: break
+                }
+                if e.modifierFlags.contains(.control), e.charactersIgnoringModifiers == "n" { search.move(1); return nil }
+                if e.modifierFlags.contains(.control), e.charactersIgnoringModifiers == "p" { search.move(-1); return nil }
+                if cmd, e.charactersIgnoringModifiers == "n" { search.close(refocus: false) }
+            }
             if e.keyCode == 48, e.modifierFlags.contains(.control) {                     // ⌃Tab / ⌃⇧Tab
                 self?.cycleChat(backwards: e.modifierFlags.contains(.shift))
                 return nil
@@ -1730,6 +1749,7 @@ struct PanelView: View {
     @ObservedObject var crash = CrashReporter.shared
     @ObservedObject var store = RunStore.shared
     @ObservedObject var chat = QuickChat.shared
+    @ObservedObject var search = ChatSearch.shared
     let geo: NotchGeometry
     @State private var hooksInstalled = HookInstaller.isInstalled
     @State private var setupError: String?
@@ -1739,13 +1759,23 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             topBand
-            if crash.pending != nil { crashBanner }
-            if !hooksInstalled { setupBanner }
-            if !otherRuns.isEmpty { RunsList(runs: otherRuns) }
-            if chat.hasConversation { ConversationView() }
+            if search.isOpen {
+                ChatSearchView()
+                    .transition(.opacity)
+            } else {
+                if crash.pending != nil { crashBanner }
+                if !hooksInstalled { setupBanner }
+                if !otherRuns.isEmpty { RunsList(runs: otherRuns) }
+                if chat.hasConversation { ConversationView() }
+            }
+            // kept alive (it holds the keyboard focus that makes opening instant), just folded away
             Composer(model: model, inPanel: true)
-            if otherRuns.isEmpty && !chat.hasConversation {
-                Text("⌥Space  ·  ⌘N new chat  ·  esc")
+                .opacity(search.isOpen ? 0 : 1)
+                .frame(height: search.isOpen ? 0 : nil, alignment: .top)
+                .clipped()
+                .allowsHitTesting(!search.isOpen)
+            if otherRuns.isEmpty && !chat.hasConversation && !search.isOpen {
+                Text("⌥Space  ·  ⌘K find a chat  ·  ⌘N new chat  ·  esc")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.white.opacity(0.2))
                     .frame(maxWidth: .infinity)
@@ -1786,7 +1816,7 @@ struct PanelView: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 15)).foregroundStyle(Color.needsYou)
             VStack(alignment: .leading, spacing: 1) {
-                Text("AI NOTCH crashed and restarted").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
+                Text("Notcha crashed and restarted").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
                 Text("Send the details so it can be fixed. Opens a GitHub issue; nothing is sent without you.")
                     .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(2)
             }
@@ -1859,7 +1889,7 @@ struct SettingsMenu: View {
                 Button("Connect to Claude Code") { try? HookInstaller.install(); hooksInstalled = HookInstaller.isInstalled }
             }
             Divider()
-            Button("Quit AI NOTCH") { NSApp.terminate(nil) }
+            Button("Quit Notcha") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
@@ -2546,7 +2576,7 @@ struct ClaudeRunsApp: App {
 }
 
 func dlog(_ s: String) {
-    if ProcessInfo.processInfo.environment["AI_NOTCH_DEBUG"] != nil || ProcessInfo.processInfo.environment["CLAUDE_RUNS_DEBUG"] != nil { FileHandle.standardError.write(("[runs] " + s + "\n").data(using: .utf8)!) }
+    if ProcessInfo.processInfo.environment["NOTCHA_DEBUG"] != nil || ProcessInfo.processInfo.environment["CLAUDE_RUNS_DEBUG"] != nil { FileHandle.standardError.write(("[runs] " + s + "\n").data(using: .utf8)!) }
 }
 
 // MARK: - Colors

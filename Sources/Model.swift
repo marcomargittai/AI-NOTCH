@@ -1,4 +1,4 @@
-// AI NOTCH — model and tracking.
+// Notcha — model and tracking.
 //
 // Data comes from hook.sh (installed as Claude Code hooks), which appends one JSON
 // line per hook event to ~/.claude/menubar/sessions/<session_id>.jsonl.
@@ -118,7 +118,7 @@ enum ClaudeAppSessions {
         .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions", isDirectory: true)
 
     private struct Entry { var mtime: Date; var title: String?; var focusedAt: Double?
-                           var cwd: String?; var activity: Double; var archived: Bool }
+                           var cwd: String?; var activity: Double; var archived: Bool; var cliId: String? }
     private static var cache: [String: Entry] = [:]       // path -> parsed
     private static var files: [URL] = []
     private static var filesListedAt = Date.distantPast
@@ -153,7 +153,8 @@ enum ClaudeAppSessions {
         if activity > 1e11 { activity /= 1000 }
         let cwd = (o["originCwd"] as? String) ?? (o["cwd"] as? String)
         let e = Entry(mtime: m, title: (t?.isEmpty == false) ? t : nil, focusedAt: focused,
-                      cwd: cwd, activity: activity, archived: o["isArchived"] as? Bool ?? false)
+                      cwd: cwd, activity: activity, archived: o["isArchived"] as? Bool ?? false,
+                      cliId: o["cliSessionId"] as? String)
         cache[f.path] = e
         return e
     }
@@ -171,6 +172,15 @@ enum ClaudeAppSessions {
             best[c] = max(best[c] ?? 0, e.activity)
         }
         return best.map { ($0.key, $0.value) }.sorted { $0.at > $1.at }
+    }
+
+    /// Every chat in the Claude app (not archived) that Claude Code can resume: for ⌘K search.
+    static func allChats() -> [(cliId: String, hostId: String, title: String, cwd: String, at: Double)] {
+        allFiles().compactMap { f in
+            guard let e = entry(f), !e.archived, let id = e.cliId, !id.isEmpty else { return nil }
+            return (id, f.deletingPathExtension().lastPathComponent, e.title ?? "", e.cwd ?? "",
+                    max(e.activity, e.focusedAt ?? 0))
+        }
     }
 
     static func title(for hostId: String) -> String? {

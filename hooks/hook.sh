@@ -1,5 +1,5 @@
 #!/bin/bash
-# AI NOTCH — hook for Claude Code, Codex and Cursor.
+# Notcha — hook for Claude Code, Codex and Cursor.
 # Usage: hook.sh <EventName> [claude|codex|cursor]
 #   Claude Code (~/.claude/settings.json) and Codex (~/.codex/hooks.json) use the same event
 #   names; Cursor (~/.cursor/hooks.json) uses its own, which are translated below.
